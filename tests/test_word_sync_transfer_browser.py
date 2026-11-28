@@ -248,6 +248,8 @@ class WordSyncTransferBrowserTest(unittest.TestCase):
         self.auth_error = None
         self.hold_forced_token = False
         self.held_token_routes = []
+        self.hold_remote_list = False
+        self.held_remote_routes = []
         self.static_assets = []
         self.held_safety = []
         self.hold_safety = True
@@ -256,7 +258,7 @@ class WordSyncTransferBrowserTest(unittest.TestCase):
         self.page.set_default_timeout(30000)
 
     def tearDown(self):
-        for route in self.held_safety + self.held_token_routes:
+        for route in self.held_safety + self.held_token_routes + self.held_remote_routes:
             try:
                 route.abort()
             except Exception:
@@ -293,6 +295,9 @@ class WordSyncTransferBrowserTest(unittest.TestCase):
                 self.reply(route, 200, {"access_token": token, "expires_in": 3600, "account": ACCOUNT})
             return
         if origin == DRIVE_ORIGIN:
+            if self.hold_remote_list and request.method == "GET" and url.path == "/drive/v3/files":
+                self.held_remote_routes.append(route)
+                return
             try:
                 status, body, content_type = self.drive.handle(request)
                 self.reply(route, status, body, content_type)
@@ -438,6 +443,36 @@ class WordSyncTransferBrowserTest(unittest.TestCase):
         self.assertEqual(sum(upload["kind"] == "journal" for upload in self.drive.uploads), 1)
         self.assertTrue(self.page.evaluate("!!window.PersistentDriveAuth&&!!window.FlashcardsDrive&&!!window.WordSyncTransfer"))
 
+    def test_copy_during_a_pending_drive_request_reports_current_progress(self):
+        self.hold_remote_list = True
+        self.open_with_verified_backup()
+        self.page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedTransfer=text}}})")
+        self.page.locator("#syncNow").click()
+        self.page.wait_for_function("document.getElementById('syncStage').dataset.stage==='remote'&&document.getElementById('syncNow').disabled")
+        self.assertEqual(self.page.locator("#copyReport").inner_text(), "途中経過をコピー")
+        self.page.locator("#copyReport").click()
+        report = self.page.evaluate("window.__copiedTransfer")
+        self.assertIn("同期処理：実行中", report)
+        self.assertIn("Driveの現在の変更履歴を取得しています", report)
+        self.assertRegex(report, r"経過時間：\d+秒")
+        self.assertIn("画像本体の保全：47／47枚", report)
+        self.assertNotIn("同期後の送信待ち：", report)
+        self.assertNotIn("Driveから読み戻し済み", report)
+        for marker in PRIVATE_MARKERS + ("synthetic-drive-access-secret",):
+            self.assertNotIn(marker, report)
+        self.assert_original_cards_and_images_preserved(47)
+        self.assertEqual(self.drive.uploads, [])
+        self.assertGreater(len(self.held_remote_routes), 0)
+        self.hold_remote_list = False
+        for route in self.held_remote_routes:
+            self.reply(route, *self.drive.handle(route.request))
+        self.held_remote_routes = []
+        self.page.wait_for_function("document.getElementById('syncStage').dataset.stage==='done'&&!document.getElementById('syncNow').disabled")
+        self.assert_verified_remote()
+        self.assert_original_cards_and_images_preserved(0)
+        self.assertEqual(self.page.locator("#copyReport").inner_text(), "確認結果をコピー")
+        self.assertNotIn("同期処理：実行中", self.page.locator("#diagnosticDetails").inner_text())
+
     def test_failed_readback_keeps_the_queue_and_retry_does_not_duplicate_uploads(self):
         self.drive.fail_journal_readback = True
         self.open_with_verified_backup()
@@ -445,7 +480,12 @@ class WordSyncTransferBrowserTest(unittest.TestCase):
         self.assertGreater(self.drive.failed_readbacks, 0, "the failure must occur after a real accepted upload")
         self.assertEqual(self.page.locator("#syncStage").get_attribute("data-stage"), "error")
         self.assertEqual(self.page.locator("#syncStatus").get_attribute("data-kind"), "error")
-        self.assertNotIn("同期後の送信待ち：0件", self.page.locator("#diagnosticDetails").inner_text())
+        failed_report = self.page.locator("#diagnosticDetails").inner_text()
+        self.assertNotIn("同期後の送信待ち：0件", failed_report)
+        self.assertIn("同期処理：未完了", failed_report)
+        self.assertNotIn("同期処理：実行中", failed_report)
+        self.assertRegex(failed_report, r"経過時間：\d+秒")
+        self.assertEqual(self.page.locator("#copyReport").inner_text(), "確認結果をコピー")
         self.assert_original_cards_and_images_preserved(47)
         upload_ids = [upload["id"] for upload in self.drive.uploads]
         self.assertEqual(sum(upload["kind"] == "journal" for upload in self.drive.uploads), 1)

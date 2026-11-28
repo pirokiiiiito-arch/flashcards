@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="word-sync-check-build" content="20261128-check2">
+<meta name="word-sync-check-build" content="20261128-check3">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
 <title>単語帳の保全と同期確認</title>
@@ -33,25 +33,27 @@
 <section class="panel" aria-labelledby="diagnosticHeading">
 <h2 id="diagnosticHeading">同期の確認情報</h2>
 <p id="diagnosticStatus" class="notice" role="status">確認処理が始まると、ここに結果を表示します。</p>
-<p class="small">「取得済みDrive履歴」はこの端末の保存済み情報です。同期を実行すると、今回Driveから読み戻して確認した結果を末尾に表示します。</p>
+<p class="small">「取得済みDrive履歴」はこの端末の保存済み情報です。同期中は現在の処理と経過時間を表示し、完了後にDriveから読み戻して確認した結果を末尾に表示します。</p>
 <pre id="diagnosticDetails">確認結果はまだありません。</pre>
 <div class="actions"><button id="copyReport" type="button" disabled>確認結果をコピー</button></div>
 <p id="copyStatus" class="small" role="status"></p>
 </section>
 <footer>
 <p class="privacy">同期ボタンを押した時に、保存済みの変更をDriveへ送信します。端末の単語・画像と保全コピーを保持し、削除処理は行いません。診断表示とコピー結果には単語の本文や認証情報を含めません。バックアップファイルには単語と画像が含まれます。</p>
-<p>確認ページの版：20261128-check2</p>
+<p>確認ページの版：20261128-check3</p>
 </footer>
 </main>
 <script>
 (function(){
   'use strict';
-  const KEY='simple_vocab_cards_v1',VERSION='20261128-check2';
+  const KEY='simple_vocab_cards_v1',VERSION='20261128-check3';
   const el=id=>document.getElementById(id);
   const count=el('localCount'),startup=el('startupNotice'),backup=el('backupStatus'),diagnostic=el('diagnosticStatus'),details=el('diagnosticDetails');
   const download=el('downloadBackup'),retry=el('retryCheck'),copy=el('copyReport');
   const syncButton=el('syncNow'),syncStatus=el('syncStatus'),syncStage=el('syncStage'),syncAuth=el('syncAuth');
   let loader=null,busy=false,receipt=null,prepared=null,preparedURL='',lastRaw=null,sourceInspection=null,lastTransfer=null,syncAttempted=false,forceGoogle=false;
+  let reportSummary=null,reportMoment='check',reportReceipt=null,reportNotes=[],reportTimer=null;
+  let syncReport={state:'idle',stage:'',completed:null,total:null,startedAt:null,endedAt:null};
   const scripts=new Map();
   function notice(node,message,kind=''){node.textContent=message;node.dataset.kind=kind;}
   function initialCount(){
@@ -100,13 +102,30 @@
     retry.disabled=busy;download.disabled=busy||!receipt?.verified;
     syncButton.disabled=busy||!maySync();syncAuth.disabled=busy;
     syncButton.textContent=receipt?.cardCount?receipt.cardCount+'件を保ったまま同期':'保全した単語を同期';
+    copy.textContent=syncReport.state==='running'?'途中経過をコピー':'確認結果をコピー';
   }
   const amount=value=>typeof value==='number'&&Number.isFinite(value)?value+'件':'未確認';
   const imageAmount=value=>typeof value==='number'&&Number.isFinite(value)?value+'枚':'未確認';
-  function display(summary){
-    count.textContent=typeof summary.cardCount==='number'?String(summary.cardCount):'未確認';
-    const lines=[
-      '確認ページの版：'+VERSION,
+  function stopReportTimer(){
+    if(reportTimer!==null){clearInterval(reportTimer);reportTimer=null;}
+  }
+  function resetReport(){
+    stopReportTimer();reportSummary=null;reportMoment='check';reportReceipt=null;reportNotes=[];
+    syncReport={state:'idle',stage:'',completed:null,total:null,startedAt:null,endedAt:null};
+    renderReport(true);
+  }
+  function elapsedSeconds(){
+    if(syncReport.startedAt===null)return 0;
+    return Math.max(0,Math.floor(((syncReport.endedAt===null?Date.now():syncReport.endedAt)-syncReport.startedAt)/1000));
+  }
+  function renderReport(force=false){
+    const summary=reportSummary,lines=['確認ページの版：'+VERSION];
+    const stateText={idle:'未実行',running:'実行中（完了は未確認）',complete:'完了（Driveから読み戻して確認済み）',failed:'未完了'};
+    const stageText=syncReport.state==='complete'?'Driveへの保存と読み戻しを確認しました':stages[syncReport.stage]||'まだ開始していません';
+    const numbers=Number.isSafeInteger(syncReport.completed)&&Number.isSafeInteger(syncReport.total)?'（'+syncReport.completed+'／'+syncReport.total+'）':'';
+    lines.push('同期処理：'+stateText[syncReport.state],'現在の処理：'+stageText+numbers,'経過時間：'+elapsedSeconds()+'秒');
+    if(summary)lines.push(
+      '保存済み情報の取得時点：'+({check:'このページでの保全確認時',before:'今回の同期開始前（処理中の件数ではありません）',after:'今回の同期完了後'}[reportMoment]),
       '端末の単語数：'+amount(summary.cardCount),
       '単語IDの重複：'+amount(summary.duplicateIdCount),
       '単語IDなし：'+amount(summary.missingIdCount),
@@ -120,14 +139,39 @@
       '未取得・未確認の画像：'+imageAmount(summary.missingImageCount),
       'ログイン情報の保存：'+(summary.loginStored===true?'あり（現在の接続は未確認）':summary.loginStored===false?'なし':'未確認'),
       '接続先の照合用番号（保存済み）：'+(/^[a-f0-9]{12}$/i.test(summary.accountFingerprint||'')?summary.accountFingerprint:'未確認'),
-      '今回の確認からの送信：'+(lastTransfer?'Driveから読み戻し済み':syncAttempted?'確認処理を実行（結果は末尾）':'実行していません'),
+      '今回の確認からの送信：'+(lastTransfer?'Driveから読み戻し済み':syncReport.state==='running'?'確認・送信処理中（完了は未確認）':syncAttempted?'完了を確認できません':'実行していません'),
       'このページからの削除：実行していません'
-    ];
-    details.textContent=lines.join('\n');copy.disabled=false;
+    );
+    if(reportReceipt)lines.push('保全コピー：'+reportReceipt.cardCount+'件・保存後の一致を確認済み','画像本体の保全：'+reportReceipt.savedImageCount+'／'+reportReceipt.imageCount+'枚');
+    lines.push(...reportNotes);
+    const text=lines.join('\n'),selection=window.getSelection();
+    // Preserve a manually selected fallback copy while progress continues.
+    if(force||!selection||selection.isCollapsed||!details.contains(selection.anchorNode)){
+      if(details.textContent!==text)details.textContent=text;
+    }
+    details.dataset.syncState=syncReport.state;details.dataset.syncStage=syncReport.stage||'none';
+    copy.disabled=false;copy.textContent=syncReport.state==='running'?'途中経過をコピー':'確認結果をコピー';
+    return text;
+  }
+  function startSyncReport(){
+    stopReportTimer();reportReceipt=null;reportNotes=[];reportMoment='before';
+    syncReport={state:'running',stage:'backup',completed:null,total:null,startedAt:Date.now(),endedAt:null};
+    renderReport(true);reportTimer=setInterval(renderReport,1000);
+  }
+  function finishSyncReport(state){
+    stopReportTimer();syncReport.state=state;syncReport.endedAt=Date.now();
+    if(state==='complete'){syncReport.stage='done';syncReport.completed=null;syncReport.total=null;}
+    renderReport(true);
+  }
+  function display(summary,moment='check'){
+    reportSummary=summary;reportMoment=moment;
+    count.textContent=typeof summary.cardCount==='number'?String(summary.cardCount):'未確認';
+    renderReport();
     notice(diagnostic,summary.cacheStatus==='present'?'保存済みの同期情報を読み取りました。':'同期履歴を確認できない項目は「未確認」と表示しています。');
   }
   function addReceipt(){
-    if(receipt?.verified)details.textContent+='\n保全コピー：'+receipt.cardCount+'件・保存後の一致を確認済み\n画像本体の保全：'+receipt.savedImageCount+'／'+receipt.imageCount+'枚';
+    reportReceipt=receipt?.verified?{cardCount:receipt.cardCount,savedImageCount:receipt.savedImageCount,imageCount:receipt.imageCount}:null;
+    renderReport();
   }
   function showBackup(){
     if(receipt.complete){
@@ -138,7 +182,7 @@
     addReceipt();
   }
   async function run(){
-    if(busy)return;busy=true;receipt=null;prepared=null;sourceInspection=null;lastTransfer=null;syncAttempted=false;controls();syncAuth.hidden=true;
+    if(busy)return;busy=true;receipt=null;prepared=null;sourceInspection=null;lastTransfer=null;syncAttempted=false;resetReport();controls();syncAuth.hidden=true;
     notice(syncStatus,'保全した内容を確認してから同期できます。');syncStage.textContent='';el('openCards').hidden=true;
     if(preparedURL){URL.revokeObjectURL(preparedURL);preparedURL='';}
     download.textContent='バックアップファイルを作る';el('downloadStatus').textContent='';
@@ -163,7 +207,7 @@
       notice(startup,loading?'保全機能の読み込みが完了していません。この見出しを含めた画面をお知らせください。':'保全処理を完了できませんでした。元の単語帳は変更していません。','error');
       notice(backup,loading?'保全コピーはまだ作成できていません。通信が戻ってから「もう一度確認」を押してください。':'保全コピーの保存・検証が完了していません。元の単語と画像を消す操作は行っていません。','error');
       // Exception strings may contain saved data. Only a generic failure is shown.
-      details.textContent+='\n保全処理：未完了';copy.disabled=false;
+      reportNotes=['保全処理：未完了'];renderReport();
     }finally{busy=false;controls();}
   }
   const failures={
@@ -195,24 +239,27 @@
     TRANSFER_NETWORK:'Driveとの通信を完了できませんでした。保全コピーを残しています。同期ボタンで再試行できます。',
     TRANSFER_STORAGE:'送信内容の保存・照合を完了できませんでした。現在の単語と画像は保持しています。確認結果をお知らせください。'
   };
-  const stages={backup:'単語と画像の保全を確認しています',checkpoint:'送信前の履歴を保全しています',auth:'Google Driveの接続を確認しています',account:'Googleアカウントを照合しています',remote:'Driveの現在の変更履歴を取得しています',images:'画像の内容を確認しています',prepare:'送信する変更を準備しています',upload:'保存済みの変更を送信しています',verify:'Driveに保存された内容を読み戻しています',ack:'読み戻した変更を端末の送信待ちと照合しています',done:'Driveへの保存を確認しました'};
+  const stages={backup:'単語と画像の保全を確認しています',loading:'同期機能を読み込んでいます',checkpoint:'送信前の履歴を保全しています',auth:'Google Driveの接続を確認しています',account:'Googleアカウントを照合しています',remote:'Driveの現在の変更履歴を取得しています',images:'画像の内容を確認しています',prepare:'送信する変更を準備しています',upload:'保存済みの変更を送信しています',verify:'Driveに保存された内容を読み戻しています',ack:'読み戻した変更を端末の送信待ちと照合しています',done:'同期結果を最終確認しています',working:'保存内容を確認しています'};
   function progress(value){
-    const stage=typeof value?.stage==='string'?value.stage:'';
-    const text=stages[stage]||'保存内容を確認しています';
-    const numbers=Number.isSafeInteger(value?.completed)&&Number.isSafeInteger(value?.total)&&value.completed>=0&&value.total>=value.completed?'（'+value.completed+'／'+value.total+'）':'';
-    syncStage.textContent=text+numbers;syncStage.dataset.stage=stage in stages?stage:'working';
+    const stage=typeof value?.stage==='string'&&Object.prototype.hasOwnProperty.call(stages,value.stage)?value.stage:'working';
+    const numbered=Number.isSafeInteger(value?.completed)&&Number.isSafeInteger(value?.total)&&value.completed>=0&&value.total>=value.completed;
+    syncReport.stage=stage;syncReport.completed=numbered?value.completed:null;syncReport.total=numbered?value.total:null;
+    const numbers=numbered?'（'+value.completed+'／'+value.total+'）':'';
+    syncStage.textContent=stages[stage]+numbers;syncStage.dataset.stage=stage;
+    renderReport();
   }
   async function runSync(){
     if(busy||!maySync())return;
-    busy=true;lastTransfer=null;syncAttempted=true;forceGoogle=false;controls();syncAuth.hidden=true;el('openCards').hidden=true;
+    busy=true;lastTransfer=null;syncAttempted=true;forceGoogle=false;startSyncReport();controls();syncAuth.hidden=true;el('openCards').hidden=true;
     prepared=null;if(preparedURL){URL.revokeObjectURL(preparedURL);preparedURL='';}
     download.textContent='バックアップファイルを作る';el('downloadStatus').textContent='';
     notice(syncStatus,'保全した内容を確認してから、送信待ちの変更を同期します。');progress({stage:'backup'});
     try{
       const safety=await loadSafety(),inspection=await safety.inspect();sourceInspection=inspection;lastRaw=inspection.originalRaw;
-      display(inspection.summary);
+      display(inspection.summary,'before');
       receipt=await safety.save(inspection);showBackup();
       if(!maySync())throw Object.assign(Error('backup'),{code:'TRANSFER_BACKUP_INCOMPLETE'});
+      progress({stage:'loading'});
       await Promise.all([
         loadScript('../drive-core.js?v=20261128-word-sync5','FlashcardsDrive'),
         loadScript('../persistent-drive-auth.js?v='+VERSION,'PersistentDriveAuth'),
@@ -226,8 +273,9 @@
       if(result.verified!==true||result.localCount!==receipt.cardCount||result.remoteCount<receipt.cardCount)throw Object.assign(Error('result'),{code:'TRANSFER_REMOTE_INCOMPLETE'});
       const latest=await safety.inspect();
       if(latest.originalRaw!==lastRaw)throw Object.assign(Error('changed'),{code:'TRANSFER_SOURCE_CHANGED'});
-      sourceInspection=latest;lastTransfer=result;display(latest.summary);addReceipt();
-      details.textContent+='\n今回Driveから確認した単語数：'+result.remoteCount+'件\n今回読み戻した変更：'+result.verifiedEvents+'件\n今回Driveから照合した画像：'+result.verifiedImages+'枚\n同期後の送信待ち：'+result.pendingAfter+'件\n端末の単語・画像：保持確認済み\n別端末への反映：この画面では未確認';
+      sourceInspection=latest;lastTransfer=result;display(latest.summary,'after');addReceipt();
+      reportNotes=['今回Driveから確認した単語数：'+result.remoteCount+'件','今回読み戻した変更：'+result.verifiedEvents+'件','今回Driveから照合した画像：'+result.verifiedImages+'枚','同期後の送信待ち：'+result.pendingAfter+'件','端末の単語・画像：保持確認済み','別端末への反映：この画面では未確認'];
+      finishSyncReport('complete');
       notice(syncStatus,'Driveへの保存と読み戻しを確認しました。この端末'+result.localCount+'件／Drive'+result.remoteCount+'件、送信待ち'+result.pendingAfter+'件です。',result.pendingAfter===0?'success':'warning');
       syncStage.textContent=result.pendingAfter===0?'PCでの受信結果は、PCの単語帳で確認できます。':'新しい変更が送信待ちにあります。同期ボタンで続けて確認できます。';syncStage.dataset.stage='done';
       notice(startup,'同期結果を確認しました。端末の単語・画像と保全コピーを保持しています。','success');el('openCards').hidden=false;
@@ -235,11 +283,12 @@
       const code=Object.hasOwn(failures,error?.code)?error.code:'TRANSFER_FAILED';
       notice(syncStatus,failures[code]||'同期の確認を完了できませんでした。元の単語・画像と保全コピーは残っています。確認結果をお知らせください。','error');
       syncStage.textContent='確認コード：'+code;syncStage.dataset.stage='error';
-      details.textContent+='\n同期処理：未完了\n確認コード：'+code+'\nこのページからの削除：実行していません';copy.disabled=false;
-      if(Number.isInteger(error?.httpStatus)&&error.httpStatus>=400&&error.httpStatus<=599)details.textContent+='\nDrive応答コード：'+error.httpStatus;
+      reportNotes=['確認コード：'+code,'このページからの削除：実行していません'];
+      if(Number.isInteger(error?.httpStatus)&&error.httpStatus>=400&&error.httpStatus<=599)reportNotes.push('Drive応答コード：'+error.httpStatus);
+      finishSyncReport('failed');
       syncAuth.hidden=!(code==='TRANSFER_AUTH_REQUIRED'||code==='TRANSFER_ACCOUNT_MISMATCH');
       forceGoogle=code==='TRANSFER_ACCOUNT_MISMATCH'||['google_auth_required','google_permission_required','offline_permission_required','google_account_mismatch'].includes(error?.reason);
-    }finally{busy=false;controls();}
+    }finally{stopReportTimer();busy=false;controls();}
   }
   syncButton.addEventListener('click',runSync);
   syncAuth.addEventListener('click',()=>{
@@ -263,10 +312,11 @@
     }finally{busy=false;controls();}
   });
   copy.addEventListener('click',async()=>{
+    const text=renderReport(true),running=syncReport.state==='running';
     try{
       if(!navigator.clipboard?.writeText)throw Error('clipboard unavailable');
-      await navigator.clipboard.writeText(details.textContent);
-      el('copyStatus').textContent='確認結果をコピーしました。このチャットに貼り付けられます。';
+      await navigator.clipboard.writeText(text);
+      el('copyStatus').textContent=running?'同期は処理中です。現在の途中経過をコピーしました。':'確認結果をコピーしました。このチャットに貼り付けられます。';
     }catch{
       const range=document.createRange();range.selectNodeContents(details);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
       el('copyStatus').textContent='確認結果の文字を選択しました。長押ししてコピーするか、この部分の画面を送ってください。';
