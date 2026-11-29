@@ -34,7 +34,7 @@ async function seededServer() {
 function client(server, options = {}) {
   const db = database(), body = new Element('body'), toolbar = new Element(), events = new Map(), statuses = [], deliveries = [], tokenCalls = [], timers = new Map();
   let time = Date.now(), local = cards(75), primary = false, opens = 0;
-  const savedSession = JSON.stringify({ access_token: 'synthetic-app-session', refresh_token: 'synthetic-refresh', expires_at: time + 3600000, user: { id: 'synthetic-owner', email: 'owner@example.invalid' } });
+  const savedSession = JSON.stringify({ access_token: 'synthetic-app-session', refresh_token: 'synthetic-refresh', expires_at: time + (options.sessionLifetimeMs || 3600000), user: { id: 'synthetic-owner', email: 'owner@example.invalid' } });
   const storage = memory({ [Auth.SESSION_KEY]: savedSession, synthetic_cards: JSON.stringify(local) }), tabStorage = memory();
   const controller = Auth.createController({
     storage, tabStorage, now: () => time,
@@ -49,6 +49,7 @@ function client(server, options = {}) {
   const document = { body, head: new Element('head'), visibilityState: 'visible', createElement: tag => new Element(tag), querySelector: () => toolbar, addEventListener: (name, fn) => events.set(name, fn) };
   const context = {
     document, indexedDB: db.indexedDB, localStorage: storage, crypto: crypto.webcrypto,
+    Date: class extends Date { constructor(...args) { super(...(args.length ? args : [time])); } static now() { return time; } },
     TextEncoder, TextDecoder, Blob, Headers, Response, URL, URLSearchParams, AbortController, structuredClone,
     location: { protocol: 'https:', hostname: 'example.invalid' },
     FLASHCARDS_DRIVE_CONFIG: { clientId: 'synthetic.apps.googleusercontent.com' },
@@ -61,6 +62,7 @@ function client(server, options = {}) {
   context.window = context; vm.createContext(context); vm.runInContext(source, context);
   const api = context.FlashcardsDrive.install({
     namespace: NAMESPACE, toolbar: '.toolbar', ready: Promise.resolve(),
+    autoRecoverAuth: options.autoRecoverAuth === true,
     requestTimeoutMs: options.requestTimeoutMs,
     primary: () => primary, enablePrimary: () => { primary = true; },
     read: () => structuredClone(local), toCloudValue: async (key, value) => value,
@@ -81,6 +83,46 @@ function client(server, options = {}) {
     }
   };
 }
+
+test('word opt-in renews an elapsed connection on page return without a manual action or broker timer tick', { timeout: 5000 }, async t => {
+  const f = client(await seededServer(), { autoRecoverAuth: true, sessionLifetimeMs: 7200000 });
+  t.after(f.dispose);
+  await until(() => f.api.status().status === '同期済み', 'initial sync must complete');
+  f.advance(3600000);
+  assert.equal(f.api.valid(), false);
+  f.events.get('focus')();
+  await until(() => f.deliveries.length === 2 && f.api.status().status === '同期済み', 'page return must renew and resume sync immediately');
+  assert.deepEqual(f.tokenCalls.map(call => call.force), [false, false], 'ordinary expiration must respect the broker cache and backoff policy');
+  assert.equal(f.api.valid(), true);
+  assert.ok(f.statuses.some(s => s.detail.includes('自動更新')));
+  assert.ok(!f.statuses.some(s => s.detail.includes('「接続して同期」で再接続')));
+  f.assertPreserved();
+});
+
+test('concurrent expired image requests trigger one automatic renewal and preserve the saved local data', { timeout: 5000 }, async t => {
+  const response = deferred();
+  const f = client(await seededServer(), { autoRecoverAuth: true, sessionLifetimeMs: 7200000, tokenResponder: attempt => attempt === 1 ? provider(FIRST) : response.promise });
+  t.after(f.dispose);
+  await until(() => f.api.status().status === '同期済み', 'initial sync must complete');
+  f.advance(3600000);
+  await Promise.all([1, 2].map(i => assert.rejects(f.api.request('https://www.googleapis.com/drive/v3/synthetic-image-' + i), e => e.auth === true)));
+  await until(() => f.tokenCalls.length === 2, 'the expired requests must begin one renewal');
+  response.resolve(provider(RENEWED));
+  await until(() => f.api.valid() && f.api.status().status === '同期済み', 'renewed connection must resume the existing sync');
+  assert.equal(f.tokenCalls.length, 2);
+  f.assertPreserved();
+});
+
+test('automatic page-return recovery respects a device pause', { timeout: 5000 }, async t => {
+  const f = client(await seededServer(), { autoRecoverAuth: true });
+  t.after(f.dispose);
+  await until(() => f.api.status().status === '同期済み', 'initial sync must complete');
+  f.controller.pause();f.advance(3600000);
+  f.events.get('focus')();await tick();
+  assert.equal(f.tokenCalls.length, 1);assert.equal(f.controller.required(), true);
+  assert.equal(f.api.valid(), false);assert.equal(f.opens, 0);
+  f.assertPreserved();
+});
 
 test('actual broker and core automatically recover a rejected token and reconcile 75 local cards with 93 remote cards', { timeout: 5000 }, async t => {
   const server = await seededServer(); let rejectedSignal, errorBody;

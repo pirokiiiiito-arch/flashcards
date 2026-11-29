@@ -42,7 +42,7 @@ jobs:
           node --test tests/drive-core.test.cjs tests/drive-auth-integration.test.cjs server/drive-auth/client.test.mjs
           node --check word-images.js
           node --check word-images-ui.js
-          node --test tests/word-images.test.cjs tests/word-image-integration.test.cjs tests/word-image-paste.test.cjs tests/word-image-pinch.test.cjs
+          node --test tests/word-images.test.cjs tests/word-image-integration.test.cjs tests/word-image-paste.test.cjs tests/word-image-pinch.test.cjs tests/word-image-auto-recovery.test.cjs
           node --check drive-sync.js
           node --check word-network-recovery.js
           node --test tests/word-network*.test.cjs
@@ -286,7 +286,7 @@ jobs:
           # Verify the actual deployed entries, not just the repository source.
           expected = [
               'data-word-image-footer="outside-v1"',
-              'word-images-ui.js?v=20261126-normalview2',
+              'word-images-ui.js?v=20261129-word-sync6',
               'back.append(bl,backContent);card.append(front,back);wordImageAction.replaceChildren(imageEntry);',
               'function resetWordBackScroll(card){',
               'function flipWordCardFace(card){',
@@ -301,9 +301,9 @@ jobs:
               'word-meaning-photo-gap-build" content="20261128-meaning-gap4',
               'word-description-order-build" content="20261128-images-first1',
               'word-photo-photo-gap-build" content="20261128-photo-gap3',
-              'drive-core.js?v=20261128-word-sync5',
-              'drive-sync.js?v=20261128-word-sync5',
-              'persistent-drive-auth.js?v=20261128-word-sync5',
+              'drive-core.js?v=20261129-word-sync6',
+              'drive-sync.js?v=20261129-word-sync6',
+              'persistent-drive-auth.js?v=20261129-word-sync6',
               'word-images.css?v=20261128-photo-gap3',
               'word-card-number-build" content="20261126-number-right1',
               'word-text-number-build" content="20261126-textnum-top1',

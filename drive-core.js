@@ -78,7 +78,7 @@
   function install(cfg) {
     const verifyUploads = cfg.verifyUploads === true && cfg.namespace === 'word-flashcards';
     let token = '', expires = 0, authVersion = 0, tokenClient, gisPromise, running, timer, expiryTimer, applying = false, generation = 0, lastFocus = 0, state;
-    let captureQueue = Promise.resolve(), blobQueue = Promise.resolve();
+    let captureQueue = Promise.resolve(), blobQueue = Promise.resolve(), authRecovery = null;
     let status = '未接続', detail = '', stateWrite = Promise.resolve();
     const stateKey = cfg.namespace;
     const deviceKey = 'flashcards_drive_device_v3';
@@ -112,7 +112,29 @@
       const e = new Error(message); e.auth = true; e.authVersion = version; return e;
     }
     function valid() { return !!token && Date.now() < expires - 30000; }
-    function expire() { token = ''; expires = 0; setStatus('未接続', '認証期限が切れました。「接続して同期」で再接続してください。端末の変更は保持しています。'); }
+    function canRenewAutomatically() {
+      const auth = root.PersistentDriveAuth;
+      return cfg.autoRecoverAuth === true && typeof auth?.getToken === 'function' && !auth.required?.();
+    }
+    function renewExpiredConnection() {
+      if (!canRenewAutomatically() || authRecovery) return;
+      const connection = authVersion, auth = root.PersistentDriveAuth;
+      // Never wait for sync here: a token callback can itself be waiting for the
+      // current sync to finish. The broker deduplicates requests and owns backoff.
+      authRecovery = Promise.resolve().then(() => auth.getToken()).catch(() => {
+        if (connection !== authVersion || valid() || !auth.required?.()) return;
+        const state = auth.state?.();
+        setStatus('未接続', auth.message?.(state?.reason || state?.phase) || 'Googleへの接続が必要です。画面の「接続する」から確認してください。端末の変更は保持しています。');
+      }).finally(() => { authRecovery = null; });
+    }
+    function expire(renew = true) {
+      token = ''; expires = 0;
+      const automatic = canRenewAutomatically();
+      setStatus('未接続', automatic
+        ? 'Googleへの接続を自動更新しています。接続が戻ると同期と画像の読み込みを再開します。端末の変更は保持しています。'
+        : '認証期限が切れました。「接続して同期」で再接続してください。端末の変更は保持しています。');
+      if (automatic && renew) renewExpiredConnection();
+    }
     async function fetchResponse(url, options) {
       const timeoutMs = Number(cfg.requestTimeoutMs);
       if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) return fetch(url, options);
@@ -151,7 +173,7 @@
       if (response.status === 401) {
         const e = authError('認証期限が切れました。接続を更新してから再試行します。端末の変更は保持しています。', requestVersion);
         if (requestToken === token && requestVersion === authVersion) {
-          expire();
+          expire(false);
           // The broker owns retry/backoff and the authentication prompt. Do not
           // wait here: its token callback must be able to restart this sync.
           Promise.resolve().then(() => root.PersistentDriveAuth?.invalidateAccess?.(requestToken)).catch(() => {});
@@ -445,7 +467,10 @@
 
     async function doSync() {
       await ready; await captureQueue; await capture();
-      if (!valid()) throw authError('「接続して同期」でGoogleに接続してください。');
+      if (!valid()) {
+        if (cfg.autoRecoverAuth === true) expire();
+        throw authError(detail || '「接続して同期」でGoogleに接続してください。');
+      }
       setStatus('同期中');
       const account = (await (await request(API + 'about?fields=user(permissionId)')).json()).user?.permissionId;
       if (!account) throw new Error('Googleアカウントを確認できません。');

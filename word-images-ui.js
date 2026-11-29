@@ -48,7 +48,7 @@
       open.append(picture);
       figure.append(open, status, retry);
       gallery.appendChild(figure);
-      let url = '', loading = false, failed = false;
+      let url = '', loading = false, failed = false, retryPending = false;
       function clearURL() {
         if (url) { root.URL.revokeObjectURL(url); urls.delete(url); url = ''; }
       }
@@ -61,11 +61,13 @@
         status.classList.add('word-image-error');
         retry.hidden = false;
         clearURL();
+        if (!loading && retryPending) load();
       }
       async function load() {
         if (!alive || loading) return;
         loading = true;
         failed = false;
+        retryPending = false;
         status.hidden = false;
         status.textContent = '画像を読み込み中…';
         status.classList.remove('word-image-error');
@@ -84,20 +86,31 @@
           picture.onerror = () => fail(Error('画像を表示できません。画像ファイルを確認してください。'));
           picture.src = url;
         } catch (error) { fail(error); }
-        finally { loading = false; }
+        finally {
+          loading = false;
+          // A new connection can arrive before an old request rejects. Keep
+          // one recovery attempt rather than losing that notification.
+          if (alive && failed && retryPending) load();
+        }
       }
       retry.onclick = load;
-      retryTasks.add(() => { if (failed) load(); });
+      retryTasks.add(() => {
+        if (loading) retryPending = true;
+        else if (failed) load();
+      });
       load();
     }
-    const retryFailed = () => retryTasks.forEach(retry => retry());
-    root.addEventListener('online', retryFailed);
-    root.addEventListener('word-images-ready', retryFailed);
+    const retryFailed = () => {
+      if (alive && document.visibilityState !== 'hidden') retryTasks.forEach(retry => retry());
+    };
+    const recoveryEvents = ['online', 'word-images-ready', 'focus', 'pageshow'];
+    for (const event of recoveryEvents) root.addEventListener(event, retryFailed);
+    document.addEventListener?.('visibilitychange', retryFailed);
     function destroy() {
       if (!alive) return;
       alive = false;
-      root.removeEventListener('online', retryFailed);
-      root.removeEventListener('word-images-ready', retryFailed);
+      for (const event of recoveryEvents) root.removeEventListener(event, retryFailed);
+      document.removeEventListener?.('visibilitychange', retryFailed);
       for (const url of urls) root.URL.revokeObjectURL(url);
       urls.clear();
       gallery.remove();

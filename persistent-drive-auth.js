@@ -18,6 +18,7 @@
   const tab=options.tabStorage||root.sessionStorage,now=options.now||Date.now,locks=options.locks||root.navigator?.locks;
   let memorySession=null,access=null,inflight=null,sessionFlight=null,phase='starting',reason='',epoch=0,nextRetry=0,failures=0,forceRefreshPending=false;
   let paused=false;try{paused=tab?.getItem(PAUSE_KEY)==='1';}catch{}
+  if(paused)phase='connection_paused';
   const clients=new Set();
   function announce(p,r=''){phase=p;reason=r;options.onState?.({phase,reason});}
   function read(){try{return JSON.parse(storage.getItem(SESSION_KEY))||memorySession;}catch{return memorySession;}}
@@ -114,11 +115,24 @@
    const {response,data}=await authRequest('password',{email:String(email).trim(),password:String(password)});
    if(!response.ok)throw failure(response.status===429?'login_rate_limited':'app_login_failed',true);
    if(!data.access_token||!data.refresh_token||!data.user?.id)throw failure('invalid_session_response');
-   epoch++;access=null;forceRefreshPending=false;save({access_token:data.access_token,refresh_token:data.refresh_token,expires_at:now()+Number(data.expires_in||3600)*1000,user:data.user});
+   epoch++;access=null;forceRefreshPending=false;
+   for(const client of clients)client.last='';
+   save({access_token:data.access_token,refresh_token:data.refresh_token,expires_at:now()+Number(data.expires_in||3600)*1000,user:data.user});
    paused=false;try{tab?.removeItem(PAUSE_KEY);}catch{}nextRetry=0;announce('starting');return getToken();
   }
-  function resume(){paused=false;try{tab?.removeItem(PAUSE_KEY);}catch{}nextRetry=0;return getToken();}
-  function pause(){paused=true;epoch++;access=null;try{tab?.setItem(PAUSE_KEY,'1');}catch{}announce('connection_paused');}
+  function resume(){
+   const wasPaused=paused||phase==='connection_paused',previous=inflight,stamp=epoch;
+   paused=false;try{tab?.removeItem(PAUSE_KEY);}catch{}nextRetry=0;
+   if(wasPaused)announce('starting');
+   // A refresh started before pause belongs to the old connection. Let it
+   // settle before requesting a new token, and let a later pause still win.
+   if(wasPaused&&previous)return previous.catch(()=>{}).then(()=>{
+    if(paused||stamp!==epoch)throw failure('connection_changed');
+    return getToken();
+   });
+   return getToken();
+  }
+  function pause(){paused=true;epoch++;access=null;for(const client of clients)client.last='';try{tab?.setItem(PAUSE_KEY,'1');}catch{}announce('connection_paused');}
   function initTokenClient(config){
    const client={callback:config.callback,last:''};clients.add(client);
    queueMicrotask(()=>{if(access)deliver(client);else getToken().catch(()=>{});});
@@ -127,7 +141,7 @@
   function tick(){if(!paused&&!authCodes.has(phase)&&phase!=='connection_paused')getToken().catch(()=>{});}
   function refreshNow(){if(paused||authCodes.has(phase)||phase==='starting'||now()<nextRetry)return;getToken(true).catch(()=>{});}
   return Object.freeze({session,call,getToken,invalidateAccess,login,resume,pause,initTokenClient,tick,refreshNow,
-   required:()=>authCodes.has(phase)||phase==='connection_paused',state:()=>({phase,reason,account:access?.account||''}),
+   required:()=>paused||authCodes.has(phase)||phase==='connection_paused',state:()=>({phase,reason,account:access?.account||''}),
    hasGrantedAllScopes:(response,...wanted)=>wanted.every(s=>String(response.scope||'').split(/\s+/).includes(s))});
  }
  const messages={app_login_required:'最初に、この単語帳のアカウントでログインしてください。Googleのパスワードではありません。',google_auth_required:'Google Driveの継続利用を初回だけ許可してください。',google_permission_required:'Google Driveの利用許可をもう一度確認してください。',offline_permission_required:'自動更新の許可を確認できませんでした。Googleで接続し直してください。',google_account_mismatch:'保存済みのデータと同じGoogleアカウントを選んでください。',app_login_failed:'メールアドレスまたはアプリのパスワードを確認してください。',login_rate_limited:'ログインの試行が多いため、少し時間を置いてから操作してください。',device_storage_unavailable:'ログイン状態をこの端末に保存できません。保存領域の設定を確認してください。',server_not_configured:'サーバー側の初回設定が未完了です。',expired_or_invalid_state:'接続確認の期限が切れました。元の画面からやり直してください。'};

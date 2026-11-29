@@ -4,7 +4,7 @@ local data keys, network recovery, automatic sync timing, and Drive protocol.
 from pathlib import Path
 import hashlib,json,re
 R=Path(__file__).resolve().parents[1]
-BUILD='20261128-word-sync5'
+BUILD='20261129-word-sync6'
 def read(p):return (R/p).read_text(encoding='utf-8')
 def write(p,s):(R/p).write_text(s,encoding='utf-8')
 def one(s,a,b):
@@ -67,10 +67,12 @@ for path in ['index.html','word-sync-v2.html']:
     s=read(path)
     s=one(s,'</head>','<meta name="word-quiet-sync" content="quiet1">\n<style id="wordQuietStyle">'+css+'</style>\n</head>')
     s=s.replace('20261028-network2',BUILD).replace('20261128-word-sync4',BUILD)
+    s,n=re.subn(r'(word-images-ui\.js\?v=)[^"<>]+',lambda m:m[1]+BUILD,s)
+    if n!=1:raise RuntimeError('Word image UI include changed: '+path)
     s=one(s,'<script src="./drive-sync.js?v='+BUILD+'"></script>','<script src="./word-quiet-sync.js?v='+BUILD+'"></script>\n<script src="./drive-sync.js?v='+BUILD+'"></script>')
     write(path,s)
 s=read('service-worker.js')
-s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v51-word-sync5';",s,count=1)
+s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v52-word-sync6';",s,count=1)
 if n!=1:raise RuntimeError('Root worker cache declaration changed')
 s,n=re.subn(r"const BUILD = '[^']+';","const BUILD = '"+BUILD+"';",s,count=1)
 if n!=1:raise RuntimeError('Root worker build declaration changed')
@@ -83,6 +85,8 @@ elif "'./word-quiet-sync.js?v=' + BUILD" not in s:
     s=one(s,"'./word-sync-v2.html',","'./word-sync-v2.html', './word-quiet-sync.js?v=' + BUILD,")
 s=re.sub(r"'\./drive-core\.js\?v=[^']+'","'./drive-core.js?v=' + BUILD",s,count=1)
 s=re.sub(r"'\./drive-sync\.js\?v=[^']+'","'./drive-sync.js?v=' + BUILD",s,count=1)
+s,n=re.subn(r"'\./word-images-ui\.js\?v=[^']+'","'./word-images-ui.js?v=' + BUILD",s,count=1)
+if n!=1:raise RuntimeError('Root worker image UI asset changed')
 write('service-worker.js',s)
 after={p:sha(p) for p in protected}
 if before!=after:raise RuntimeError('Protected data, authentication, or another app changed')

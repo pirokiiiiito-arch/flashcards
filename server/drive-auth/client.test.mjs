@@ -9,17 +9,19 @@ function memory(seed={}){
   return {getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k),dump:()=>Object.fromEntries(m)};
 }
 function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});}
-function fixture({expired=false,tokenStatus=200,tokenBody,tokenResponder}={}){
+function fixture({expired=false,paused=false,tokenStatus=200,tokenBody,tokenResponder}={}){
   let time=1793376000000;
   const user={id:'owner-1',email:'owner@example.invalid',email_confirmed_at:'2026-01-01T00:00:00Z'};
   const session={access_token:'app-old',refresh_token:'refresh-old',expires_at:expired?time-1:time+3600000,user};
-  const storage=memory({[SESSION_KEY]:JSON.stringify(session),synthetic_cards:'keep'}),tab=memory();
+  const storage=memory({[SESSION_KEY]:JSON.stringify(session),synthetic_cards:'keep'}),tab=memory(paused?{flashcards_drive_paused_v1:'1'}:{});
   const calls=[];let tokenCalls=0,opens=0;
   const fetcher=async(url,init={})=>{
     const body=init.body?JSON.parse(init.body):{};
     calls.push({url:String(url),method:init.method||'GET',authorization:new Headers(init.headers).get('Authorization')||'',body});
     if(String(url).includes('/auth/v1/token?grant_type=refresh_token'))
       return json({access_token:'app-new',refresh_token:'refresh-new',expires_in:3600,user});
+    if(String(url).includes('/auth/v1/token?grant_type=password'))
+      return json({access_token:'app-login',refresh_token:'refresh-login',expires_in:3600,user});
     if(String(url).includes('/functions/v1/drive-auth/token')){
       tokenCalls++;
       return tokenResponder?tokenResponder(tokenCalls,body):json(tokenBody||{access_token:'drive-short',expires_in:3600,account:'drive-owner'},tokenStatus);
@@ -66,8 +68,9 @@ test('revoked or missing Google permission becomes an authentication prompt',asy
   assert.equal(f.c.state().phase,'google_auth_required');
 });
 test('pause is device-local and resume can restore automatic token use',async()=>{
-  const f=fixture();
-  await f.c.getToken();
+  const f=fixture(),seen=[];
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  await f.c.getToken();await flush();
   f.c.pause();
   assert.equal(f.c.required(),true);
   assert.equal(f.c.state().phase,'connection_paused');
@@ -75,9 +78,65 @@ test('pause is device-local and resume can restore automatic token use',async()=
   assert.equal(await f.c.invalidateAccess('drive-short'),false);
   f.c.tick();await flush();
   assert.equal(f.tokenCalls,requests);
-  await f.c.resume();
+  await f.c.resume();await flush();
   assert.equal(f.c.state().phase,'connected');
   assert.equal(f.c.required(),false);
+  assert.deepEqual(seen,['drive-short','drive-short'],'the resumed consumer needs the still-valid server-cached token again');
+  assert.equal(f.opens,0);
+  assert.equal(f.storage.getItem('synthetic_cards'),'keep');
+});
+test('a saved device pause remains visible after reload and never reconnects until resumed',async()=>{
+  const f=fixture({paused:true}),seen=[];
+  assert.equal(f.c.required(),true);
+  assert.equal(f.c.state().phase,'connection_paused');
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  f.c.tick();await flush();
+  assert.equal(f.tokenCalls,0);assert.equal(seen.length,0);assert.equal(f.opens,0);
+  await f.c.resume();await flush();
+  assert.equal(f.c.required(),false);assert.deepEqual(seen,['drive-short']);
+  assert.equal(f.tab.getItem('flashcards_drive_paused_v1'),null);
+});
+test('renewed application login redelivers a server-cached Drive token to existing consumers',async()=>{
+  const f=fixture(),seen=[];
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  await f.c.getToken();await flush();
+  await f.c.login('owner@example.invalid','synthetic-password');await flush();
+  assert.deepEqual(seen,['drive-short','drive-short']);
+  assert.equal(f.c.state().phase,'connected');assert.equal(f.c.required(),false);
+  assert.equal(f.storage.getItem('synthetic_cards'),'keep');assert.equal(f.opens,0);
+});
+test('resume during an old token refresh waits for its discarded result and obtains a usable connection',async()=>{
+  let release,entered;
+  const started=new Promise(resolve=>entered=resolve),seen=[];
+  const f=fixture({tokenResponder:n=>{
+    if(n===2){entered();return new Promise(resolve=>release=()=>resolve(provider('discarded-token')));}
+    return provider('drive-short');
+  }});
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  await f.c.getToken();await flush();
+  const older=f.c.getToken(true);await started;
+  f.c.pause();const resumed=f.c.resume();
+  const obsolete=assert.rejects(older,e=>e.code==='connection_changed');
+  release();await obsolete;await resumed;await flush();
+  assert.equal(f.tokenCalls,3);assert.equal(f.c.required(),false);
+  assert.equal(f.c.state().phase,'connected');
+  assert.deepEqual(seen,['drive-short','drive-short']);assert.equal(f.opens,0);
+});
+test('a later pause cancels a resume waiting for an old refresh',async()=>{
+  let release,entered;
+  const started=new Promise(resolve=>entered=resolve);
+  const f=fixture({tokenResponder:n=>{
+    if(n===2){entered();return new Promise(resolve=>release=()=>resolve(provider('discarded-token')));}
+    return provider('drive-short');
+  }});
+  await f.c.getToken();const older=f.c.getToken(true);await started;
+  f.c.pause();const resumed=f.c.resume();f.c.pause();
+  const obsolete=assert.rejects(older,e=>e.code==='connection_changed');
+  const cancelled=assert.rejects(resumed,e=>e.code==='connection_changed');
+  release();await Promise.all([obsolete,cancelled]);
+  f.c.tick();await flush();
+  assert.equal(f.tokenCalls,2);assert.equal(f.c.required(),true);
+  assert.equal(f.c.state().phase,'connection_paused');assert.equal(f.opens,0);
 });
 test('a rejected current token is automatically replaced and delivered without changing saved data',async()=>{
   const f=fixture({tokenResponder:n=>provider(n===1?'drive-first':'drive-renewed')}),seen=[];
