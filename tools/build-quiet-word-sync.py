@@ -72,7 +72,7 @@ for path in ['index.html','word-sync-v2.html']:
     s=one(s,'<script src="./drive-sync.js?v='+BUILD+'"></script>','<script src="./word-quiet-sync.js?v='+BUILD+'"></script>\n<script src="./drive-sync.js?v='+BUILD+'"></script>')
     write(path,s)
 s=read('service-worker.js')
-s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v53-auto-sync7';",s,count=1)
+s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v54-back-tap1';",s,count=1)
 if n!=1:raise RuntimeError('Root worker cache declaration changed')
 s,n=re.subn(r"const BUILD = '[^']+';","const BUILD = '"+BUILD+"';",s,count=1)
 if n!=1:raise RuntimeError('Root worker build declaration changed')

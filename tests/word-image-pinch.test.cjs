@@ -94,7 +94,14 @@ test('magnified browser page can pan over images, while normal view keeps horizo
   assert.equal(state.zoomed,false);
 });
 
-test('photo tap flips its card, while editing controls and multi-touch gestures do not', () => {
+function elementTarget(ancestors) {
+  const matches = new Set(ancestors);
+  return { closest(selector) {
+    return selector.split(',').some(part => matches.has(part.trim())) ? this : null;
+  } };
+}
+
+test('all study-side surfaces flip, while action buttons and editing controls do not', () => {
   const start = html.indexOf(' card.addEventListener("click",e=>{');
   const end = html.indexOf('\n card.addEventListener("selectstart"', start);
   assert.ok(start >= 0 && end > start, 'use actual study-card click logic');
@@ -108,63 +115,76 @@ test('photo tap flips its card, while editing controls and multi-touch gestures 
   vm.runInNewContext(html.slice(start, end), context);
   assert.equal(typeof click, 'function');
 
-  const imageTarget = {
-    closest(selector) {
-      if (selector === '.word-image-open') return { className: 'word-image-open' };
-      if (selector === 'button,textarea,input,[data-image-ui]') return { dataset: { imageUi: '' } };
-      return null;
-    }
-  };
-  click({ target: imageTarget });
-  assert.equal(flips, 1, 'a photo tap reaches the card despite the image-area ancestor');
-
-  context.imageTapBlocked = true;
-  click({ target: imageTarget });
-  assert.equal(flips, 1, 'pinch/vertical swipe must not act like a tap');
-  context.imageTapBlocked = false;
-
-  const editingControl = { closest(selector) {
-    return selector === '.word-image-open' ? null : {};
-  } };
-  click({ target: editingControl });
-  assert.equal(flips, 1, 'button and editing UI clicks never flip a card');
-
+  // Build the actual study image wrapper. A mock that simply omits its old
+  // data-image-ui ancestor would miss the original unresponsive-gallery-gap bug.
+  const areaStart = html.indexOf(' const imageArea=', html.indexOf('function renderCard(item){'));
+  const areaEnd = html.indexOf('\n const imageEntry=', areaStart);
+  assert.ok(areaStart > 0 && areaEnd > areaStart);
+  const imageArea = vm.runInNewContext(html.slice(areaStart, areaEnd) + '\nimageArea', {
+    document: { createElement(tag) { assert.equal(tag, 'div'); return { dataset: {} }; } }
+  });
+  const imageAncestors = ['.back-content'];
+  if ('imageUi' in imageArea.dataset) imageAncestors.push('[data-image-ui]');
+  const surfaces = [
+    ['photo', elementTarget([...imageAncestors, '.word-image-open'])],
+    ['gallery gap', elementTarget(imageAncestors)],
+    ['image wrapper whitespace', elementTarget(imageAncestors)],
+    ['gap before meaning', elementTarget(['.back-content'])],
+    ['meaning text', elementTarget(['.back-content', '.card-text'])],
+    ['outer back padding', elementTarget(['.back'])],
+    ['back label', elementTarget(['.back', '.face-label'])]
+  ];
+  for (const [label, target] of surfaces) {
+    const before = flips;
+    click({ target });
+    assert.equal(flips, before + 1, label + ' must flip back to front');
+  }
+  const beforeControls = flips;
+  for (const control of ['button', 'textarea', 'input', '[data-image-ui]']) {
+    click({ target: elementTarget(['.back-content', control]) });
+    assert.equal(flips, beforeControls, control + ' must retain its own action');
+  }
   context.editing = true;
-  click({ target: imageTarget });
-  assert.equal(flips, 1, 'image taps in edit mode do not interrupt editing');
+  for (const [label, target] of surfaces) {
+    click({ target });
+    assert.equal(flips, beforeControls, label + ' must not interrupt editing');
+  }
 });
 
-function gestureFixture() {
+function gestureFixture(target = elementTarget(['.back-content', '.word-image-open'])) {
   const html=read('index.html');
   const start=html.indexOf(' let imageTapBlocked=false,imageTouchOrigin=null;');
   const end=html.indexOf(' card.addEventListener("pointerdown"',start);
   assert.ok(start>=0&&end>start,'extract actual back-image gesture handling');
   const handlers=new Map(),passive=new Map();
-  let renders=0;
+  let renders=0,flips=0;
   const context={
     card:{
       classList:{contains:name=>name==='show-back'},
-      addEventListener(type,handler,opts){handlers.set(type,handler);passive.set(type,opts?.passive)}
+      addEventListener(type,handler,opts){handlers.set(type,handler);passive.set(type,opts?.passive)},
+      setPointerCapture(){throw Error('back-content gestures must not capture the pointer')}
     },
     editing:false,window:{visualViewport:{scale:1}},
     order:[0,1,2],pos:1,cards:[{}, {}, {}],
     touchTapHandled:true,suppressClickUntil:500,
-    render(){renders++}
+    swipePointerId:null,swipeStartX:0,swipeStartY:0,swipeMoved:false,
+    render(){renders++},allowAction(){return true},flipWordCardFace(){flips++}
   };
   const sandbox=vm.createContext(context);
   vm.runInContext(html.slice(start,end),sandbox);
-  const target={closest(name){
-    if(name==='.back-content'||name==='.word-image-open')return {};
-    return null;
-  }};
-  const touch=(x,y)=>({identifier:1,clientX:x,clientY:y});
+  const pointerEnd=html.indexOf('\n card.addEventListener("pointermove"',end);
+  vm.runInContext(html.slice(end,pointerEnd),sandbox);
+  const clickStart=html.indexOf(' card.addEventListener("click",e=>{',pointerEnd);
+  const clickEnd=html.indexOf('\n card.addEventListener("selectstart"',clickStart);
+  vm.runInContext(html.slice(clickStart,clickEnd),sandbox);
+  const touch=(x,y,identifier=1)=>({identifier,clientX:x,clientY:y});
   function fire(type,coords,extras={}) {
     let prevented=false;
     const handler=handlers.get(type);
     assert.equal(typeof handler,'function','missing '+type);
     const event={
-      target,touches:coords.map(([x,y])=>touch(x,y)),
-      changedTouches:(extras.changed||coords).map(([x,y])=>touch(x,y)),
+      target,touches:coords.map(([x,y],i)=>touch(x,y,i+1)),
+      changedTouches:(extras.changed||coords).map(([x,y],i)=>touch(x,y,i+1)),
       cancelable:true,
       preventDefault(){prevented=true}
     };
@@ -172,8 +192,10 @@ function gestureFixture() {
     return prevented;
   }
   return {
-    context,sandbox,handlers,passive,fire,
+    context,sandbox,handlers,passive,fire,target,
     get renders(){return renders},
+    get flips(){return flips},
+    click(){handlers.get('click')({target})},
     blocked:()=>vm.runInContext('imageTapBlocked',sandbox)
   };
 }
@@ -231,5 +253,56 @@ test('pinch and zoomed-page horizontal gestures never navigate or cancel browser
   assert.equal(tap,false);
   assert.equal(f.blocked(),false,'new stationary tap can flip as usual');
   assert.equal(f.context.touchTapHandled,false);
+});
+
+test('scroll, pinch and cancellation suppress gap and text clicks until a fresh tap', () => {
+  const surfaces = [
+    ['photo', elementTarget(['.back-content', '.word-image-open'])],
+    ['gallery gap', elementTarget(['.back-content', '.word-image-gallery'])],
+    ['meaning text', elementTarget(['.back-content', '.card-text'])],
+    ['blank back content', elementTarget(['.back-content'])]
+  ];
+  for (const [label, target] of surfaces) {
+    for (const gesture of ['scroll', 'pinch', 'cancel']) {
+      const f = gestureFixture(target);
+      f.fire('touchstart', [[170, 250]]);
+      if (gesture === 'scroll') {
+        f.fire('touchmove', [[171, 130]]);
+        assert.equal(f.fire('touchend', [], { changed: [[171, 130]] }), false);
+      } else if (gesture === 'pinch') {
+        f.fire('touchstart', [[145, 250], [215, 250]]);
+        assert.equal(f.fire('touchend', [], { changed: [[145, 250], [215, 250]] }), false);
+      } else {
+        f.fire('touchcancel', []);
+      }
+      assert.equal(f.blocked(), true, label + ': ' + gesture + ' blocks a trailing click');
+      f.click();
+      assert.equal(f.flips, 0, label + ': ' + gesture + ' cannot accidentally flip');
+      assert.equal(f.renders, 0, label + ': ' + gesture + ' cannot change cards');
+
+      f.fire('touchstart', [[170, 200]]);
+      f.fire('touchend', [], { changed: [[171, 201]] });
+      f.click();
+      assert.equal(f.flips, 1, label + ': a fresh stationary tap works after ' + gesture);
+    }
+  }
+});
+
+test('a fresh primary mouse or pen press clears a previous touch drag block', () => {
+  for (const pointerType of ['mouse', 'pen']) {
+    const f = gestureFixture(elementTarget(['.back-content', '.word-image-gallery']));
+    f.fire('touchstart', [[170, 250]]);
+    f.fire('touchmove', [[170, 130]]);
+    f.fire('touchend', [], { changed: [[170, 130]] });
+    const pointer = {
+      target: f.target, pointerType, pointerId: 2, clientX: 170, clientY: 200
+    };
+    f.handlers.get('pointerdown')({ ...pointer, isPrimary: false });
+    f.click();
+    assert.equal(f.flips, 0, 'a secondary pointer cannot clear gesture suppression');
+    f.handlers.get('pointerdown')({ ...pointer, isPrimary: true });
+    f.click();
+    assert.equal(f.flips, 1, pointerType + ' can flip after a completed touch scroll');
+  }
 });
 

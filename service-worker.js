@@ -1,4 +1,4 @@
-const CACHE = 'flashcards-v53-auto-sync7';
+const CACHE = 'flashcards-v54-back-tap1';
 const BUILD = '20261129-auto-sync7';
 const STATIC = ['./', './index.html', './manifest.webmanifest', './icon.svg', './drive-config.js?v=3', './persistent-drive-auth.js?v=20261129-auto-sync7', './drive-core.js?v=20261129-auto-sync7', './drive-sync.js?v=20261129-auto-sync7', './auth-only-ui.js?v=20261129-auto-sync7', './auth-only-ui.css?v=20261129-auto-sync7', './word-sync-diagnostics.js?v=1', './drive-login.html', './drive-login.js?v=1', './word-recovery.js?v=' + BUILD, './word-network-recovery.js?v=' + BUILD];
 STATIC.push('./word-images.js?v=20261126-images1', './word-images-ui.js?v=20261129-auto-sync7', './word-images.css?v=20261128-photo-gap3');
