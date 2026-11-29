@@ -34,8 +34,8 @@ async function seededServer() {
 function client(server, options = {}) {
   const db = database(), body = new Element('body'), toolbar = new Element(), events = new Map(), statuses = [], deliveries = [], tokenCalls = [], timers = new Map();
   let time = Date.now(), local = cards(75), primary = false, opens = 0;
-  const savedSession = JSON.stringify({ access_token: 'synthetic-app-session', refresh_token: 'synthetic-refresh', expires_at: time + (options.sessionLifetimeMs || 3600000), user: { id: 'synthetic-owner', email: 'owner@example.invalid' } });
-  const storage = memory({ [Auth.SESSION_KEY]: savedSession, synthetic_cards: JSON.stringify(local) }), tabStorage = memory();
+  const savedSession = options.withoutSession ? null : JSON.stringify({ access_token: 'synthetic-app-session', refresh_token: 'synthetic-refresh', expires_at: time + (options.sessionLifetimeMs || 3600000), user: { id: 'synthetic-owner', email: 'owner@example.invalid' } });
+  const storage = memory({ ...(savedSession ? { [Auth.SESSION_KEY]: savedSession } : {}), synthetic_cards: JSON.stringify(local) }), tabStorage = memory();
   const controller = Auth.createController({
     storage, tabStorage, now: () => time,
     locks: { request: (name, mode, fn) => Promise.resolve().then(fn) },
@@ -70,13 +70,14 @@ function client(server, options = {}) {
     onStatus: (status, detail) => statuses.push({ status, detail })
   });
   return {
-    api, controller, storage, savedSession, statuses, deliveries, tokenCalls, events, timers,
+    api, controller, storage, savedSession, statuses, deliveries, tokenCalls, events, timers, db,
     get local() { return local; }, get opens() { return opens; },
+    saveLocal(next) { local = structuredClone(next); storage.setItem('synthetic_cards', JSON.stringify(local)); api.changed(); },
     advance: duration => { time += duration; },
     dispose: () => { for (const timer of timers.keys()) clearTimeout(timer); timers.clear(); },
-    assertPreserved() {
+    assertPreserved(savedCards = cards(75)) {
       assert.equal(storage.getItem(Auth.SESSION_KEY), savedSession);
-      assert.equal(storage.getItem('synthetic_cards'), JSON.stringify(cards(75)));
+      assert.equal(storage.getItem('synthetic_cards'), JSON.stringify(savedCards));
       assert.equal(opens, 0);
       assert.ok(!JSON.stringify(storage.dump()).includes(FIRST));
       assert.ok(!JSON.stringify(storage.dump()).includes(RENEWED));
@@ -189,7 +190,7 @@ test('a late old-token 401 preserves the new connection and syncs again after th
   f.assertPreserved();
 });
 
-test('revoked Google permission after a Drive rejection requests authentication and preserves both local cards and session', { timeout: 5000 }, async t => {
+test('revoked Google permission is rechecked once per minute without prompts or discarded local cards', { timeout: 5000 }, async t => {
   const server = await seededServer();
   const f = client(server, {
     tokenResponder: attempt => attempt === 1 ? provider(FIRST) : Response.json({ error: 'google_auth_required' }, { status: 401 }),
@@ -200,10 +201,75 @@ test('revoked Google permission after a Drive rejection requests authentication 
   assert.equal(f.controller.state().phase, 'google_auth_required');
   assert.equal(f.api.valid(), false);
   assert.deepEqual(f.local, cards(75));
-  f.advance(60000); f.controller.tick(); await tick();
-  assert.equal(f.tokenCalls.length, 2);
+  f.advance(59999); f.controller.tick(); await tick();
+  assert.equal(f.tokenCalls.length, 2, 'permission rechecks must respect the full backoff');
+  f.advance(1); f.controller.tick();
+  await until(() => f.tokenCalls.length === 3, 'permission recovery must be checked automatically');
+  await until(() => f.controller.state().phase === 'google_auth_required', 'still-revoked permission must remain unavailable');
+  f.controller.tick(); await tick();
+  assert.equal(f.tokenCalls.length, 3, 'repeated ticks must not bypass the next backoff');
+  assert.equal(f.api.valid(), false);
+  assert.equal(f.controller.required(), true);
   f.assertPreserved();
 });
+
+test('permission restored on another device automatically sends the durable local queue and receives remote cards', { timeout: 5000 }, async t => {
+  const server = await seededServer(); let permissionRestored = false, rejectFirst = false;
+  const f = client(server, {
+    tokenResponder: attempt => attempt === 1 ? provider(FIRST) : permissionRestored ? provider(RENEWED) : Response.json({ error: 'google_auth_required' }, { status: 401 }),
+    fetch: (url, init, drive) => rejectFirst && init.headers.get('Authorization') === 'Bearer ' + FIRST ? rejected() : drive.fetch(url, init)
+  });
+  t.after(f.dispose);
+  await until(() => f.api.status().status === '同期済み', 'the existing device must first have a durable journal');
+  rejectFirst = true;
+  await assert.rejects(f.api.request('https://www.googleapis.com/drive/v3/synthetic-revocation'), e => e.auth === true);
+  await until(() => f.controller.state().phase === 'google_auth_required', 'the first refresh must wait for Google permission');
+  await f.api.ready;
+  const saved = { ...f.local, 'card:local-pending': { id: 'local-pending', word: 'saved while offline', meaning: 'must arrive without a reconnect button' } };
+  f.saveLocal(saved);
+  await until(() => f.api.view().data['card:local-pending']?.word === saved['card:local-pending'].word, 'the local edit must enter the journal');
+  await until(() => f.db.dbs.get('flashcards_drive_cache_v3').get('states').get(NAMESPACE).pending.length > 0, 'the pending queue must be durable before recovery');
+  const before = f.db.dbs.get('flashcards_drive_cache_v3').get('states').get(NAMESPACE);
+  assert.ok(before.pending.some(id => before.events[id].key === 'card:local-pending'));
+  const requestCount = server.requests.length;
+  permissionRestored = true; // Another device has already completed Google consent.
+  f.advance(59999); f.controller.tick(); await tick();
+  assert.equal(f.tokenCalls.length, 2);
+  assert.equal(server.requests.length, requestCount, 'no unauthenticated Drive write is allowed');
+  f.advance(1); f.controller.tick();
+  await until(() => f.api.status().status === '同期済み' && f.api.status().pending === 0, 'the normal broker tick must restart and finish synchronization');
+  assert.deepEqual(f.tokenCalls.map(call => call.force), [false, true, true]);
+  assert.deepEqual(f.deliveries, [FIRST, RENEWED]);
+  assert.equal(f.controller.required(), false);
+  assert.equal(f.api.valid(), true);
+  assert.equal(Object.keys(f.local).length, 94, 'the recovered phone must receive all 93 remote cards and retain its new card');
+  assert.deepEqual(f.local['card:local-pending'], saved['card:local-pending']);
+  const peer = replica(server, {}, { namespace: NAMESPACE });
+  await peer.connect();
+  assert.deepEqual(peer.local, f.local, 'a separate replica must receive the queued edit from Drive');
+  f.assertPreserved(saved);
+});
+
+for (const reason of ['app_login_required', 'google_account_mismatch']) {
+  test('automatic permission rechecks do not override ' + reason, { timeout: 5000 }, async t => {
+    const f = client(await seededServer(), {
+      withoutSession: reason === 'app_login_required',
+      tokenResponder: () => Response.json({ error: 'google_account_mismatch' }, { status: 403 })
+    });
+    t.after(f.dispose);
+    await until(() => f.controller.state().phase === reason, 'the protected authentication state must be reported');
+    await f.api.ready;
+    const calls = f.tokenCalls.length;
+    f.advance(120000); f.controller.tick(); await tick();
+    assert.equal(f.tokenCalls.length, calls, 'no background retry may replace a required app login or account decision');
+    assert.equal(f.controller.state().phase, reason);
+    assert.equal(f.controller.required(), true);
+    assert.equal(f.api.valid(), false);
+    assert.deepEqual(f.deliveries, []);
+    assert.deepEqual(f.local, cards(75));
+    f.assertPreserved();
+  });
+}
 
 for (const stage of ['fetch', 'response body']) {
   test('opt-in timeout releases a stalled ' + stage + ' so a later sync can run', { timeout: 5000 }, async t => {

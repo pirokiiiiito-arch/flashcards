@@ -13,6 +13,7 @@
  const PAUSE_KEY='flashcards_drive_paused_v1';
  function failure(code,auth=false){const e=Error(code);e.code=code;e.auth=auth;return e;}
  const authCodes=new Set(['app_login_required','google_auth_required','google_permission_required','offline_permission_required','google_account_mismatch']);
+ const recheckableAuthCodes=new Set(['google_auth_required','google_permission_required','offline_permission_required']);
  function createController(options={}){
   const fetcher=options.fetcher||root.fetch.bind(root),storage=options.storage||root.localStorage;
   const tab=options.tabStorage||root.sessionStorage,now=options.now||Date.now,locks=options.locks||root.navigator?.locks;
@@ -82,7 +83,7 @@
    if(!force&&!forceRefreshPending&&access&&access.until>now()+120000)return Promise.resolve(access);
    if(inflight)return inflight;
    if(!force&&now()<nextRetry)return Promise.reject(failure('retry_pending'));
-   const stamp=epoch,refreshForced=force||forceRefreshPending;
+   const stamp=epoch,refreshForced=force||forceRefreshPending,waitingForGoogle=recheckableAuthCodes.has(phase)?phase:'';
    inflight=(async()=>{
     const data=await call('token',{force:refreshForced});
     if(stamp!==epoch||paused)throw failure('connection_changed');
@@ -91,8 +92,8 @@
     for(const c of clients)deliver(c);return access;
    })().catch(e=>{
     if(stamp===epoch&&!paused){
-     if(e.auth){access=null;announce(e.code,e.code);nextRetry=now()+60000;}
-     else{failures++;nextRetry=now()+Math.min(60000,2000*2**Math.min(failures,5));announce('temporary',e.code||'service_temporarily_unavailable');}
+     if(e.auth){access=null;for(const client of clients)client.last='';announce(e.code,e.code);nextRetry=now()+60000;}
+     else{failures++;nextRetry=now()+(waitingForGoogle?60000:Math.min(60000,2000*2**Math.min(failures,5)));announce(waitingForGoogle||'temporary',waitingForGoogle||e.code||'service_temporarily_unavailable');}
     }
     throw e;
    }).finally(()=>{inflight=null;});return inflight;
@@ -138,13 +139,16 @@
    queueMicrotask(()=>{if(access)deliver(client);else getToken().catch(()=>{});});
    return {requestAccessToken:()=>options.onOpen?.()};
   }
-  function tick(){if(!paused&&!authCodes.has(phase)&&phase!=='connection_paused')getToken().catch(()=>{});}
+  // Consent can be restored on another device without a local storage/message
+  // event. Recheck the broker after its normal backoff; never open a popup or
+  // resume an explicit pause, missing app login, or account mismatch.
+  function tick(){if(!paused&&phase!=='connection_paused'&&(!authCodes.has(phase)||recheckableAuthCodes.has(phase)))getToken().catch(()=>{});}
   function refreshNow(){if(paused||authCodes.has(phase)||phase==='starting'||now()<nextRetry)return;getToken(true).catch(()=>{});}
   return Object.freeze({session,call,getToken,invalidateAccess,login,resume,pause,initTokenClient,tick,refreshNow,
    required:()=>paused||authCodes.has(phase)||phase==='connection_paused',state:()=>({phase,reason,account:access?.account||''}),
    hasGrantedAllScopes:(response,...wanted)=>wanted.every(s=>String(response.scope||'').split(/\s+/).includes(s))});
  }
- const messages={app_login_required:'最初に、この単語帳のアカウントでログインしてください。Googleのパスワードではありません。',google_auth_required:'Google Driveの継続利用を初回だけ許可してください。',google_permission_required:'Google Driveの利用許可をもう一度確認してください。',offline_permission_required:'自動更新の許可を確認できませんでした。Googleで接続し直してください。',google_account_mismatch:'保存済みのデータと同じGoogleアカウントを選んでください。',app_login_failed:'メールアドレスまたはアプリのパスワードを確認してください。',login_rate_limited:'ログインの試行が多いため、少し時間を置いてから操作してください。',device_storage_unavailable:'ログイン状態をこの端末に保存できません。保存領域の設定を確認してください。',server_not_configured:'サーバー側の初回設定が未完了です。',expired_or_invalid_state:'接続確認の期限が切れました。元の画面からやり直してください。'};
+ const messages={app_login_required:'最初に、この単語帳のアカウントでログインしてください。Googleのパスワードではありません。',google_auth_required:'Google Driveの利用許可を確認してください。許可後は自動で同期します。',google_permission_required:'Google Driveの利用許可をもう一度確認してください。',offline_permission_required:'自動更新の許可を確認できませんでした。Googleで接続し直してください。',google_account_mismatch:'保存済みのデータと同じGoogleアカウントを選んでください。',app_login_failed:'メールアドレスまたはアプリのパスワードを確認してください。',login_rate_limited:'ログインの試行が多いため、少し時間を置いてから操作してください。',device_storage_unavailable:'ログイン状態をこの端末に保存できません。保存領域の設定を確認してください。',server_not_configured:'サーバー側の初回設定が未完了です。',expired_or_invalid_state:'接続確認の期限が切れました。元の画面からやり直してください。'};
  let controller,dialog,requestedContext={};
  function message(code){return messages[code]||'通信を完了できませんでした。写真と名前は保持しています。通信が戻ると自動で再試行します。';}
  function appChanged(){root.AuthOnlySync?.recheck?.();if(dialog?.open&&controller.state().phase==='connected'&&!requestedContext.forceGoogle)dialog.close();}
@@ -157,7 +161,7 @@
   };
   if(!dialog){
    dialog=document.createElement('dialog');dialog.className='auth-only-dialog';dialog.id='persistentDriveDialog';
-   dialog.innerHTML='<h2>同期の初回ログイン</h2><p data-auth-message></p><form data-login-form><label>アプリのメールアドレス<input name="email" type="email" autocomplete="username" required></label><label>アプリのパスワード（Googleのパスワードではありません）<input name="password" type="password" autocomplete="current-password" required></label><button type="submit">ログインして続ける</button></form><button type="button" data-google>Googleで接続する</button><button type="button" data-close>閉じる</button><p data-error role="alert"></p>';
+   dialog.innerHTML='<h2>自動同期の接続</h2><p data-auth-message></p><form data-login-form><label>アプリのメールアドレス<input name="email" type="email" autocomplete="username" required></label><label>アプリのパスワード（Googleのパスワードではありません）<input name="password" type="password" autocomplete="current-password" required></label><button type="submit">ログインして続ける</button></form><button type="button" data-google>Googleで接続する</button><button type="button" data-close>閉じる</button><p data-error role="alert"></p>';
    document.body.append(dialog);
    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
    dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,pass=form.elements.password,button=form.querySelector('button');button.disabled=true;dialog.querySelector('[data-error]').textContent='';

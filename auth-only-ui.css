@@ -16,5 +16,7 @@ html[data-auth-only-sync] .toolbar #colorNetworkStatus:not(dialog *){display:non
 .auth-only-prompt{position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:2147483000;max-width:calc(100vw - 24px);pointer-events:auto}
 .auth-only-prompt[hidden]{display:none!important}
 .auth-only-button{font:inherit!important;font-size:14px!important;line-height:1.5!important;padding:10px 14px!important;max-width:100%;border:1px solid #cbd1d9!important;border-radius:12px!important;background:#fff!important;color:#1f2937!important;box-shadow:0 3px 14px #0002;cursor:pointer}
+.auth-only-prompt.auth-only-inline{position:static;inset:auto;z-index:auto;display:inline-flex;align-items:center;max-width:100%;margin:0}
+.auth-only-inline .auth-only-button{font-size:12px!important;line-height:1.4!important;min-height:34px;padding:6px 9px!important;border-radius:8px!important;box-shadow:none;background:transparent!important}
 .auth-only-dialog{box-sizing:border-box;width:min(480px,92vw);max-height:85vh;overflow:auto;border:1px solid #cbd1d9;border-radius:16px;padding:20px;background:#fff;color:#1f2937;font:16px/1.6 system-ui}
 .auth-only-dialog:not([open]){display:none}.auth-only-dialog::backdrop{background:#18233388}.auth-only-dialog h2{font-size:20px;margin:0 0 12px}.auth-only-dialog button{font:inherit;margin:6px 8px 0 0;padding:9px 12px;border:1px solid #cbd1d9;border-radius:8px;cursor:pointer}

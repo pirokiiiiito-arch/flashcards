@@ -145,6 +145,8 @@ jobs:
           node --check word-quiet-sync.js
           node --check study-quiet-sync.js
           node --test tests/auth-only-ui.test.cjs tests/service-worker.test.cjs
+          node --check tests/browser-auth-only-ui.cjs
+          node tests/browser-auth-entry.cjs
       - name: Recover missing plant photo source assignments
         run: |
           python3 tools/repair-plant-source.py
@@ -280,13 +282,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import time
+          import hashlib
           import urllib.request
           from pathlib import Path
           from os import environ
           # Verify the actual deployed entries, not just the repository source.
           expected = [
               'data-word-image-footer="outside-v1"',
-              'word-images-ui.js?v=20261129-word-sync6',
+              'word-images-ui.js?v=20261129-auto-sync7',
               'back.append(bl,backContent);card.append(front,back);wordImageAction.replaceChildren(imageEntry);',
               'function resetWordBackScroll(card){',
               'function flipWordCardFace(card){',
@@ -301,9 +304,12 @@ jobs:
               'word-meaning-photo-gap-build" content="20261128-meaning-gap4',
               'word-description-order-build" content="20261128-images-first1',
               'word-photo-photo-gap-build" content="20261128-photo-gap3',
-              'drive-core.js?v=20261129-word-sync6',
-              'drive-sync.js?v=20261129-word-sync6',
-              'persistent-drive-auth.js?v=20261129-word-sync6',
+              'drive-core.js?v=20261129-auto-sync7',
+              'drive-sync.js?v=20261129-auto-sync7',
+              'persistent-drive-auth.js?v=20261129-auto-sync7',
+              'word-auto-sync-build" content="20261129-auto-sync7',
+              'auth-only-ui.js?v=20261129-auto-sync7',
+              'auth-only-ui.css?v=20261129-auto-sync7',
               'word-images.css?v=20261128-photo-gap3',
               'word-card-number-build" content="20261126-number-right1',
               'word-text-number-build" content="20261126-textnum-top1',
@@ -324,7 +330,7 @@ jobs:
               '.card:not(.show-back) .back-content{overflow-y:hidden}',
               'imageEntry.onclick=e=>{e.stopPropagation();if(editing||!card.isConnected||stage.inert)return;startEdit(true)};',
           ]
-          for path in ('', 'word-sync-v2.html', 'word-images-ui.js', 'word-images.css'):
+          for path in ('', 'word-sync-v2.html', 'word-images-ui.js', 'word-images.css', 'persistent-drive-auth.js', 'auth-only-ui.js', 'auth-only-ui.css'):
               url = 'https://pirokiiiiito-arch.github.io/flashcards/' + path + '?release=' + environ['GITHUB_SHA']
               for attempt in range(10):
                   try:
@@ -335,6 +341,11 @@ jobs:
                               markers = ["pasteZone.contentEditable = 'true'", 'function consumeNativeInsertion()', 'function pastedImages(event)', 'function readImageSources(sources)', "attributeFilter: ['src']", 'Chrome on iPhone can expose an image item', 'readRemoteImage(src)', 'クリップボードから画像データを取得できませんでした。', 'normalizeClipboardFile(file)', 'reportUnreadable(reason)', 'recordClipboardItems(items)', '写真・ファイルから追加', "const PASTE_VERSION = 'paste8'", 'apiAvailability', 'const isIOSChrome', 'clearPasteDiagnostic()', 'open.append(picture);']
                           elif path == 'word-images.css':
                               markers = ['.word-image-open{', '.word-image-picture{', 'touch-action:pan-y pinch-zoom', '.word-image-open[hidden]{display:none!important}', '.word-page-zoomed .word-image-open,.word-page-zoomed .word-image-picture{touch-action:auto}', '.card.with-images.show-back:not(.is-editing) .back .word-image-gallery{font-size:var(--word-meaning-font-size);line-height:var(--word-meaning-line-height);row-gap:3lh}']
+                          elif path in ('persistent-drive-auth.js', 'auth-only-ui.js', 'auth-only-ui.css'):
+                              expected_sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                              if hashlib.sha256(html.encode('utf-8')).hexdigest() != expected_sha:
+                                  raise ValueError('Deployed auto-sync resource differs from the release: ' + path)
+                              markers = []
                           else:
                               markers = expected
                           forbidden = ['function enablePinchZoom(', 'ピンチで拡大・縮小', 'タップで拡大']

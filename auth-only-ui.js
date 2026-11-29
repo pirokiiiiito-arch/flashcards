@@ -38,10 +38,14 @@
   function attach(api,{app,readonly=false}={}){
     if(!root.document||!document.body)return null;
     if(entries.has(api)){refresh(api);return entries.get(api);}
-    const prompt=document.createElement('div');prompt.className='auth-only-prompt';prompt.id=app+'AuthRequired';prompt.hidden=true;
+    const inline=app==='words';
+    const prompt=document.createElement('div');prompt.className='auth-only-prompt'+(inline?' auth-only-inline':'');prompt.id=app+'AuthRequired';prompt.hidden=true;
     prompt.dataset.driveReadonlyControls='authentication';
-    const button=document.createElement('button');button.type='button';button.className='btn auth-only-button';button.textContent='Google認証が必要です — 接続する';
-    prompt.appendChild(button);document.body.appendChild(prompt);
+    const button=document.createElement('button');button.type='button';button.className='btn auth-only-button';button.textContent=inline?'同期を再接続':'Google認証が必要です — 接続する';
+    if(inline){button.title='Google Driveの自動同期を再接続';button.setAttribute('aria-label',button.title);}
+    // A word editor can sit just above the on-screen keyboard. Keep its
+    // reconnect action in the toolbar flow, never over the active paste area.
+    prompt.appendChild(button);(inline?document.querySelector('.topbar')||document.body:document.body).appendChild(prompt);
     const entry={api,app,readonly,prompt,button,dialog:null,coreDialog:null};entries.set(api,entry);
     button.onclick=()=>openEntry(entry);if(readonly)viewerDialog(entry);
     // The native status node changes even when an old quiet-UI script lacks hooks.

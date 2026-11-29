@@ -32,6 +32,10 @@ function fixture({expired=false,paused=false,tokenStatus=200,tokenBody,tokenResp
   return {c,storage,tab,calls,user,advance:n=>time+=n,get opens(){return opens;},get tokenCalls(){return tokenCalls;}};
 }
 const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
+async function until(check){
+  for(let i=0;i<200;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,5));}
+  assert.fail('automatic authentication recovery did not settle');
+}
 const provider=token=>json({access_token:token,expires_in:3600,account:'drive-owner'});
 test('valid app session obtains a Drive token and delivers it to existing clients',async()=>{
   const f=fixture(),seen=[];
@@ -188,14 +192,59 @@ test('rejection during an older refresh discards its result before the forced re
   assert.equal((await f.c.getToken()).token,'drive-renewed');
   assert.deepEqual(seen,['drive-first','drive-renewed']);assert.equal(f.tokenCalls,3);
 });
-test('revoked permission after an API rejection requests authentication without repeated retries or popup',async()=>{
+test('revoked permission is rechecked at most once per minute without a popup or loss of saved changes',async()=>{
   const f=fixture({tokenResponder:n=>n===1?provider('drive-first'):json({error:'google_auth_required'},401)});
   await f.c.getToken();
   await assert.rejects(()=>f.c.invalidateAccess('drive-first'),e=>e.code==='google_auth_required'&&e.auth);
   assert.equal(f.c.state().phase,'google_auth_required');assert.equal(f.c.required(),true);
-  f.advance(60000);f.c.tick();await flush();
-  assert.equal(f.tokenCalls,2);assert.equal(f.opens,0);assert.equal(f.storage.getItem('synthetic_cards'),'keep');
+  f.advance(59999);f.c.tick();await flush();assert.equal(f.tokenCalls,2);
+  f.advance(1);f.c.tick();await until(()=>f.tokenCalls===3);await flush();
+  for(let i=0;i<10;i++)f.c.tick();await flush();
+  assert.equal(f.tokenCalls,3);assert.equal(f.c.required(),true);
+  assert.equal(f.opens,0);assert.equal(f.storage.getItem('synthetic_cards'),'keep');
 });
+for(const code of ['google_auth_required','google_permission_required','offline_permission_required']){
+  test(code+' automatically resumes when permission is restored on another device',async()=>{
+    const f=fixture({tokenResponder:n=>n===1?json({error:code},401):provider('drive-restored')}),seen=[];
+    f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+    await assert.rejects(()=>f.c.getToken(),e=>e.code===code);
+    assert.equal(f.c.required(),true);
+    f.advance(30000);f.c.tick();await flush();assert.equal(f.tokenCalls,1);
+    f.advance(30000);f.c.tick();await until(()=>seen.length===1);
+    assert.deepEqual(seen,['drive-restored']);assert.equal(f.c.state().phase,'connected');
+    assert.equal(f.c.required(),false);assert.equal(f.tokenCalls,2);
+    assert.equal(f.opens,0);assert.equal(f.storage.getItem('synthetic_cards'),'keep');
+  });
+}
+test('a same-token connection restored after an authentication failure is delivered again to existing consumers',async()=>{
+  const f=fixture({tokenResponder:n=>n===2?json({error:'google_auth_required'},401):provider('drive-same')}),seen=[];
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  await f.c.getToken();await flush();
+  await assert.rejects(()=>f.c.getToken(true),e=>e.code==='google_auth_required');
+  f.advance(60000);f.c.tick();await until(()=>seen.length===2);
+  assert.deepEqual(seen,['drive-same','drive-same']);assert.equal(f.c.required(),false);
+  assert.equal(f.opens,0);assert.equal(f.storage.getItem('synthetic_cards'),'keep');
+});
+test('temporary failure while checking consent preserves the connection route and the one-minute backoff',async()=>{
+  const f=fixture({tokenResponder:n=>n===1?json({error:'google_auth_required'},401):n===2?json({error:'service_temporarily_unavailable'},503):provider('drive-restored')}),seen=[];
+  f.c.initTokenClient({callback:r=>seen.push(r.access_token)});
+  await assert.rejects(()=>f.c.getToken(),e=>e.code==='google_auth_required');
+  f.advance(60000);f.c.tick();await until(()=>f.tokenCalls===2);await flush();
+  assert.equal(f.c.state().phase,'google_auth_required');assert.equal(f.c.required(),true);
+  f.advance(59999);f.c.tick();await flush();assert.equal(f.tokenCalls,2);
+  f.advance(1);f.c.tick();await until(()=>seen.length===1);
+  assert.equal(f.c.state().phase,'connected');assert.equal(f.opens,0);
+});
+for(const code of ['app_login_required','google_account_mismatch']){
+  test(code+' is not automatically resumed by the background permission check',async()=>{
+    const f=fixture({tokenStatus:code==='google_account_mismatch'?403:401,tokenBody:{error:code}});
+    await assert.rejects(()=>f.c.getToken(),e=>e.code===code);
+    const before=f.tokenCalls;
+    f.advance(120000);f.c.tick();await flush();
+    assert.equal(f.tokenCalls,before);assert.equal(f.c.state().phase,code);
+    assert.equal(f.c.required(),true);assert.equal(f.opens,0);assert.equal(f.storage.getItem('synthetic_cards'),'keep');
+  });
+}
 test('scope helper accepts only the requested Drive appData scope',()=>{
   assert.equal(fixture().c.hasGrantedAllScopes({scope:F.SCOPE},F.SCOPE),true);
   assert.equal(fixture().c.hasGrantedAllScopes({scope:'openid email'},F.SCOPE),false);

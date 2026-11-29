@@ -5,6 +5,26 @@ function replace(s,a,b){if(s.split(a).length!==2)throw Error('Auth-only browser 
 function run(name,s){const p=path.resolve('tests/.auth-only-'+name+'.cjs');fs.writeFileSync(p,s);try{const r=cp.spawnSync(process.execPath,[p],{stdio:'inherit',timeout:150000});if(r.error)throw r.error;if(r.status!==0)throw Error(name+' browser tests failed');}finally{fs.rmSync(p,{force:true});}}
 let s=fs.readFileSync('tests/browser-word-quiet-sync.cjs','utf8');
 s=replace(s,"document.querySelector('#wordQuietStatus button').click()","document.querySelector('#wordsAuthRequired button').click()");
+const wordReconnectClick='  await evaluate("document.querySelector(\'#wordsAuthRequired button\').click()");';
+s=replace(s,wordReconnectClick,String.raw`
+  await until(()=>evaluate("!!document.querySelector('#wordsAuthRequired')"),'inline word reconnect');
+  const unauthenticated=await evaluate("(()=>{const n=document.getElementById('wordsAuthRequired'),f=document.getElementById('authStartupFallback');return {visible:!n.hidden,inline:n.classList.contains('auth-only-inline'),toolbar:n.parentElement.matches('.topbar'),position:getComputedStyle(n).position,label:n.querySelector('button').textContent,fallbackHidden:f.hidden,fallbackPosition:getComputedStyle(f).position,fallbackToolbar:f.parentElement.matches('.topbar')}})()");
+  assert.deepEqual(unauthenticated,{visible:true,inline:true,toolbar:true,position:'static',label:'同期を再接続',fallbackHidden:true,fallbackPosition:'static',fallbackToolbar:true},'word reconnect and startup fallback stay in the toolbar flow');
+  // A reduced mobile viewport checks layout while the real paste editor has
+  // focus; this is a synthetic Chromium check, not a native iPhone keyboard.
+  if(width<600)await send('Emulation.setDeviceMetricsOverride',{width,height:480,deviceScaleFactor:1,mobile:true});
+  await evaluate("window.__authInlineCards=JSON.stringify(cards);stage.querySelector('.card').classList.add('show-back');document.querySelector('.word-image-entry').click()");
+  await until(()=>evaluate("editing&&!!stage.querySelector('.word-image-paste-zone')?.isContentEditable"),'unauthenticated paste editor');
+  await sleep(80);
+  await evaluate("const zone=stage.querySelector('.word-image-paste-zone');zone.focus({preventScroll:true});zone.scrollIntoView({block:'center',inline:'nearest'});AuthOnlySync.recheck()");
+  const pasteLayout=await evaluate("(()=>{const n=document.getElementById('wordsAuthRequired'),zone=stage.querySelector('.word-image-paste-zone'),a=n.getBoundingClientRect(),b=zone.getBoundingClientRect(),hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);return {focused:document.activeElement===zone,position:getComputedStyle(n).position,visible:b.width>0&&b.height>0&&b.top>=0&&b.bottom<=innerHeight,overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,uncovered:hit===zone||zone.contains(hit),unchanged:JSON.stringify(cards)===__authInlineCards}})()");
+  assert.deepEqual(pasteLayout,{focused:true,position:'static',visible:true,overlap:false,uncovered:true,unchanged:true},'authentication never covers or replaces the focused paste field');
+  if(width<600)await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await evaluate("[...stage.querySelectorAll('.card-actions button')].find(b=>b.textContent==='取消').click();scrollTo(0,0)");
+  assert.equal(await evaluate("!editing&&JSON.stringify(cards)===__authInlineCards"),true,'unauthenticated editor cancellation retains all fixture data');
+`+wordReconnectClick);
+s=replace(s,"assert.equal(await evaluate(\"document.querySelector('#wordQuietStatus span').dataset.state\"),'未接続');assert.equal(await evaluate('scrollY'),y);",
+ "assert.equal(await evaluate(\"document.querySelector('#wordQuietStatus span').dataset.state\"),'未接続');assert.equal(await evaluate(\"document.querySelector('#wordsAuthRequired').parentElement.matches('.topbar')&&getComputedStyle(document.querySelector('#wordsAuthRequired')).position==='static'&&__savedCard===stage.querySelector('.card')\"),true,'expired authentication stays inline and preserves the card');");
 s=replace(s,'  await sleep(150);',[
 '  assert.equal(await evaluate("document.querySelector(\'#wordsAuthRequired\').hidden"),true,\'auth prompt disappears after login\');',
 '  assert.equal(await evaluate("getComputedStyle(document.querySelector(\'#wordQuietStatus\')).display"),\'none\');',
@@ -18,7 +38,7 @@ s=replace(s,"  assert.deepEqual(errors,[],'no runtime error');",[
 '  await until(()=>evaluate("!document.querySelector(\'dialog [data-connect]\').disabled"),\'reauthentication ready\');',
 '  await evaluate("document.querySelector(\'dialog [data-connect]\').click()");',
 '  await until(()=>evaluate("WordDriveSync.valid()&&document.querySelector(\'#wordsAuthRequired\').hidden"),\'reauthentication hides prompt\');',
-'  assert.equal(await evaluate(\'scrollY\'),y,\'authentication has no layout effect\');',
+'  assert.equal(await evaluate("__savedCard===stage.querySelector(\'.card\')"),true,\'authentication preserves the current card\');',
 "  assert.deepEqual(errors,[],'no runtime error');"].join('\n'));
 s=replace(s,"'.html':'text/html; charset=utf-8'","'.css':'text/css; charset=utf-8','.html':'text/html; charset=utf-8'");
 run('word',s);
