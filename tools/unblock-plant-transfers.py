@@ -68,13 +68,14 @@ s=s[:a]+"""    async function push() {
     }
 """+s[b:]
 s=one(s,'      setStatus(\'同期中\');',"      deferredPhotoKeys.clear();\n      setStatus('同期中');")
-s=one(s,"      if (state.pending.length) { timer = setTimeout(() => sync().catch(error), 1500); setStatus('接続済み', '新しい変更を同期待ちです。'); }", """      if (state.pending.length) {
+s=one(s,"      if (state.pending.length) { step('idle'); timer = setTimeout(() => sync().catch(error), 1500); setStatus('接続済み', '新しい変更を同期待ちです。'); }", """      if (state.pending.length) {
+        step('idle');
         const remaining = new Set(state.pending.map(id => state.events[id]?.key).filter(key => deferredPhotoKeys.has(key))).size;
         timer = setTimeout(() => sync().catch(error), remaining ? 60000 : 1500);
         setStatus(remaining ? '画像送信待ち' : '接続済み', remaining ? '取得できない写真 '+remaining+'枠を端末に保持しています。他の追加・編集は送信しました。認証と通信が戻ると自動再試行します。' : '新しい変更を同期待ちです。');
       }""")
 s=one(s,'    async function importValues(values, source, timestamps = {}, tombstones = {}) {',"""    async function republish(keys) {
-      await ready; await captureQueue; await capture();
+      await ensureReady(); await captureQueue; await capture();
       if (!valid()) { const e = new Error('Google Driveへ再接続してください。'); e.auth = true; throw e; }
       // Refresh immutable journals without applying the remote view to local cards.
       // This preserves the PC photo while letting a new registration descend from
@@ -93,8 +94,8 @@ s=one(s,'    async function importValues(values, source, timestamps = {}, tombst
       return added;
     }
     async function importValues(values, source, timestamps = {}, tombstones = {}) {""")
-s=one(s,'const api = { ready, changed, sync, open, putBlob, getBlob, digest, cache, valid, request, list, create, queryKind, setStatus, recoverDeletedPrefix, view: () => state ? clone(materialize(state.events)) : {data:{},deleted:{},conflicts:[]}, get account() { return state?.account; }, get applying() { return applying; }, status: () => ({ status, detail, pending: state?.pending?.length || 0, conflicts: state ? materialize(state.events).conflicts.length : 0 }) };',
-        'const api = { ready, changed, sync, republish, pendingKeys: () => state ? [...new Set(state.pending.map(id => state.events[id]?.key).filter(Boolean))] : [], pendingValues: prefix => { const out = {}; if (!state) return out; for (const id of state.pending) { const e = state.events[id]; if (!e || typeof e.key !== "string" || (prefix && !e.key.startsWith(prefix))) continue; const old = out[e.key]; if (!old || Number(e.clock||0) >= Number(old.clock||0)) out[e.key] = e; } return Object.fromEntries(Object.entries(out).filter(([,e]) => !e.deleted).map(([k,e]) => [k,e.value])); }, open, putBlob, getBlob, digest, cache, valid, request, list, create, queryKind, setStatus, recoverDeletedPrefix, view: () => state ? clone(materialize(state.events)) : {data:{},deleted:{},conflicts:[]}, get account() { return state?.account; }, get applying() { return applying; }, status: () => ({ status, detail, pending: state?.pending?.length || 0, conflicts: state ? materialize(state.events).conflicts.length : 0 }) };')
+s=one(s,'const api = { get ready() { return ensureReady(); }, changed, sync,',
+        'const api = { get ready() { return ensureReady(); }, changed, sync, republish, pendingKeys: () => state ? [...new Set(state.pending.map(id => state.events[id]?.key).filter(Boolean))] : [], pendingValues: prefix => { const out = {}; if (!state) return out; for (const id of state.pending) { const e = state.events[id]; if (!e || typeof e.key !== "string" || (prefix && !e.key.startsWith(prefix))) continue; const old = out[e.key]; if (!old || Number(e.clock||0) >= Number(old.clock||0)) out[e.key] = e; } return Object.fromEntries(Object.entries(out).filter(([,e]) => !e.deleted).map(([k,e]) => [k,e.value])); },')
 write('plants/drive-transfer-core.js',s)
 s=read('plants/drive-sync.js')
 s=one(s,"    if (ref === v && /^(idb:|data:image\\/|blob:)/.test(v)) throw Error('端末の画像をDriveへ保存できません。元のPCの画像を保持しています。「画像コピー結果を保存」で確認してください。');", """    if (v && !P.isDrive(ref) && /^(idb:|data:image\/|blob:)/.test(String(v))) {

@@ -289,7 +289,7 @@ jobs:
           # Verify the actual deployed entries, not just the repository source.
           expected = [
               'data-word-image-footer="outside-v1"',
-              'word-images-ui.js?v=20261129-auto-sync7',
+              'word-images-ui.js?v=20261130-word-sync8',
               'back.append(bl,backContent);card.append(front,back);wordImageAction.replaceChildren(imageEntry);',
               'function resetWordBackScroll(card){',
               'function flipWordCardFace(card){',
@@ -304,10 +304,10 @@ jobs:
               'word-meaning-photo-gap-build" content="20261128-meaning-gap4',
               'word-description-order-build" content="20261128-images-first1',
               'word-photo-photo-gap-build" content="20261128-photo-gap3',
-              'drive-core.js?v=20261129-auto-sync7',
-              'drive-sync.js?v=20261129-auto-sync7',
-              'persistent-drive-auth.js?v=20261129-auto-sync7',
-              'word-auto-sync-build" content="20261129-auto-sync7',
+              'drive-core.js?v=20261130-word-sync8',
+              'drive-sync.js?v=20261130-word-sync8',
+              'persistent-drive-auth.js?v=20261130-word-sync8',
+              'word-auto-sync-build" content="20261130-word-sync8',
               'auth-only-ui.js?v=20261129-auto-sync7',
               'auth-only-ui.css?v=20261129-auto-sync7',
               'word-images.css?v=20261128-photo-gap3',
