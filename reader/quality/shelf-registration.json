@@ -10472,9 +10472,7 @@
         }
       },
       "signature": "DQzy9hNwflTOr2QzYtpWhpwNwZMmXI54aYlzMGI7OVqSfOWJO5jVKuvGWEttLz/IpbosFwJdaef8PkJqW7hV3g=="
-    }
-  ],
-  "pending": [
+    },
     {
       "key": "203745f86d86ee08c17f44bf2d3a4617d063c80c9f5ff202dfb1f04c217151a6",
       "entry": "722a8a983b44e16de1482ecd57f2e8aa23fa1d473c2ad16fa718a04e92ff4732",
@@ -11893,5 +11891,6 @@
       },
       "signature": "SMNvWg/8ItK4rVCBvSMwS7PmVg8s944pepe//wv+WycZaazhJX3UgsF72wHdO+SA2+87hw+lwUdCQOxYJ6jfbg=="
     }
-  ]
+  ],
+  "pending": []
 }
