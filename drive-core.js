@@ -60,39 +60,94 @@
     }
     return stable(converted) === stable(remoteEvent);
   }
-  function openDB() {
+  function storageFailure(code) {
+    const error = new Error(code === 'drive_storage_blocked'
+      ? '端末の保存先がほかの処理で使用中です。単語・画像・送信待ちを保持して再試行します。'
+      : '端末の保存先からの応答が時間内に返りませんでした。単語・画像・送信待ちを保持して再試行します。');
+    error.code = code; return error;
+  }
+  function openDB(timeoutMs = 0) {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('flashcards_drive_cache_v3', 1);
-      req.onupgradeneeded = () => { req.result.createObjectStore('states'); req.result.createObjectStore('blobs'); };
-      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+      let req, settled = false, timer;
+      const finish = (error, db) => {
+        if (settled) { db?.close(); return; }
+        settled = true; clearTimeout(timer);
+        if (error) {
+          try { req?.transaction?.abort(); } catch (_) {}
+          try { req?.result?.close(); } catch (_) {}
+          reject(error);
+        } else resolve(db);
+      };
+      if (timeoutMs) timer = setTimeout(() => finish(storageFailure('drive_storage_timeout')), timeoutMs);
+      try { req = indexedDB.open('flashcards_drive_cache_v3', 1); }
+      catch (error) { finish(error); return; }
+      req.onupgradeneeded = () => {
+        if (settled) { try { req.transaction?.abort(); } catch (_) {} req.result.close(); return; }
+        try {
+          if (!req.result.objectStoreNames.contains('states')) req.result.createObjectStore('states');
+          if (!req.result.objectStoreNames.contains('blobs')) req.result.createObjectStore('blobs');
+        } catch (error) { finish(error); }
+      };
+      req.onsuccess = () => {
+        if (!settled) req.result.onversionchange = () => req.result.close();
+        finish(null, req.result);
+      };
+      req.onerror = () => finish(req.error || new Error('端末の保存先を開けません。'));
+      if (timeoutMs) req.onblocked = () => finish(storageFailure('drive_storage_blocked'));
     });
   }
-  async function dbAction(store, mode, fn) {
-    const db = await openDB();
+  async function dbAction(store, mode, fn, timeoutMs = 0) {
+    const db = await openDB(timeoutMs);
     try { return await new Promise((resolve, reject) => {
-      const tx = db.transaction(store, mode), req = fn(tx.objectStore(store));
-      tx.oncomplete = () => resolve(req?.result); tx.onerror = tx.onabort = () => reject(tx.error || new Error('端末キャッシュを保存できません。'));
+      let tx, req, timer, settled = false;
+      const finish = error => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        if (error) reject(error); else resolve(req?.result);
+      };
+      try {
+        tx = db.transaction(store, mode);
+        tx.oncomplete = () => finish();
+        tx.onerror = tx.onabort = () => finish(tx.error || new Error('端末キャッシュを保存できません。'));
+        if (timeoutMs) timer = setTimeout(() => {
+          finish(storageFailure('drive_storage_timeout'));
+          // Abort the actual transaction; never leave a timed-out write running
+          // behind the next attempt. Its later callbacks cannot acknowledge it.
+          try { tx.abort(); } catch (_) {} db.close();
+        }, timeoutMs);
+        req = fn(tx.objectStore(store));
+      } catch (error) { finish(error); try { tx?.abort(); } catch (_) {} }
     }); } finally { db.close(); }
   }
-  const cache = { get: (store, key) => dbAction(store, 'readonly', s => s.get(key)), put: (store, key, val) => dbAction(store, 'readwrite', s => s.put(val, key)) };
   function install(cfg) {
     const verifyUploads = cfg.verifyUploads === true && cfg.namespace === 'word-flashcards';
+    const storageTimeoutMs = Number.isFinite(Number(cfg.storageTimeoutMs)) && Number(cfg.storageTimeoutMs) > 0 ? Number(cfg.storageTimeoutMs) : 0;
+    const cache = { get: (store, key) => dbAction(store, 'readonly', s => s.get(key), storageTimeoutMs), put: (store, key, val) => dbAction(store, 'readwrite', s => s.put(val, key), storageTimeoutMs) };
     let token = '', expires = 0, authVersion = 0, tokenClient, gisPromise, running, timer, expiryTimer, applying = false, generation = 0, lastFocus = 0, state;
     let captureQueue = Promise.resolve(), blobQueue = Promise.resolve(), authRecovery = null;
     let status = '未接続', detail = '', stateWrite = Promise.resolve();
+    let progress = { stage: 'idle', startedAt: null, stepStartedAt: null, completed: null, total: null }, lastError = null, lastSuccessAt = null;
+    function step(stage, completed = null, total = null) {
+      progress = { ...progress, stage, stepStartedAt: stage === progress.stage ? progress.stepStartedAt : Date.now(), completed, total };
+    }
     const stateKey = cfg.namespace;
     const deviceKey = 'flashcards_drive_device_v3';
     let device = localStorage.getItem(deviceKey);
     if (!device) { device = uuid(); localStorage.setItem(deviceKey, device); }
     let localSnapshot = {};
-    const ready = (async () => {
-      await cfg.ready;
-      state = await cache.get('states', stateKey) || { events: {}, pending: [], seen: {}, imports: {}, account: '', clock: 0, initialized: false };
-      localSnapshot = await cfg.read();
-      // Saved local changes made while offline must be compared to the last applied state.
-      if (state.initialized) localSnapshot = state.snapshot || localSnapshot;
-      await capture();
-    })();
+    let readyPromise;
+    function ensureReady() {
+      if (!readyPromise) readyPromise = (async () => {
+        await cfg.ready;
+        state = await cache.get('states', stateKey) || { events: {}, pending: [], seen: {}, imports: {}, account: '', clock: 0, initialized: false };
+        localSnapshot = await cfg.read();
+        // Saved local changes made while offline must be compared to the last applied state.
+        if (state.initialized) localSnapshot = state.snapshot || localSnapshot;
+        await capture();
+      })().catch(error => { readyPromise = null; throw error; });
+      return readyPromise;
+    }
+    const initialReady = ensureReady();
     function persist() {
       const copy = clone(state);
       stateWrite = stateWrite.catch(() => {}).then(() => cache.put('states', stateKey, copy));
@@ -106,6 +161,7 @@
     function error(e) {
       // A response from an older connection must not undo a newer connection's state.
       if (e.authVersion !== undefined && e.authVersion !== authVersion) return;
+      lastError = { message: String(e.message || e), code: typeof e.code === 'string' ? e.code : '', at: Date.now() };
       setStatus(e.auth ? '未接続' : '同期エラー', e.message || String(e));
     }
     function authError(message, version = authVersion) {
@@ -312,7 +368,7 @@
     function changed() {
       if (applying) return;
       generation++;
-      captureQueue = captureQueue.catch(() => {}).then(() => ready).then(capture).catch(error);
+      captureQueue = captureQueue.catch(() => {}).then(ensureReady).then(capture).catch(error);
       clearTimeout(timer);
       if (valid()) timer = setTimeout(() => sync().catch(error), 1500);
       else if (cfg.primary()) setStatus('未接続', '変更を端末に保存しました。Driveへは再接続後に送信します。');
@@ -344,6 +400,8 @@
     }
     async function verifyWordImageEvents(events) {
       const fetched = new Map();
+      const total = events.reduce((n, e) => n + (!e.deleted && e.key.startsWith('card:') && Array.isArray(e.value?.images) ? e.value.images.length : 0), 0);
+      let completed = 0; step('verify-images', completed, total);
       for (const e of events) {
         if (e.deleted || !e.key.startsWith('card:') || e.value?.images == null) continue;
         if (!Array.isArray(e.value.images)) throw new Error('単語の画像一覧を確認できません。送信待ちを保持しています。');
@@ -354,6 +412,7 @@
           if (!fetched.has(image.ref)) fetched.set(image.ref, await getBlob(image.ref, { fresh: true }));
           const blob = fetched.get(image.ref);
           if (blob.type !== image.type || !blob.size) throw new Error('Drive画像の形式が元の画像と一致しません。送信待ちを保持しています。');
+          step('verify-images', ++completed, total);
         }
       }
     }
@@ -390,17 +449,21 @@
       await acknowledgeVerifiedJournal(file, acknowledged);
     }
     async function pull() {
+      step('pull');
       const files = await list(queryKind('journal'));
-      for (const file of files) {
-        if (state.seen[file.id] === file.md5Checksum && file.md5Checksum) continue;
+      const unread = files.filter(file => !(state.seen[file.id] === file.md5Checksum && file.md5Checksum));
+      let completed = 0;
+      for (const file of unread) {
+        step('pull-journal', completed, unread.length);
         const journal = await (await request(API + 'files/' + encodeURIComponent(file.id) + '?alt=media')).json();
         if (journal.schema !== SCHEMA || journal.namespace !== cfg.namespace || !Array.isArray(journal.events)) throw new Error('Driveの同期形式が一致しません。');
-        if (verifyUploads) { await acceptVerifiedJournal(file, journal); continue; }
+        if (verifyUploads) { await acceptVerifiedJournal(file, journal); step('pull-journal', ++completed, unread.length); continue; }
         for (const e of journal.events) {
           if (state.events[e.id] && stable(state.events[e.id]) !== stable(e)) throw new Error('Drive同期履歴が競合しています。');
           state.events[e.id] = e; state.clock = Math.max(state.clock || 0, Number(e.clock) || 0);
         }
         state.seen[file.id] = file.md5Checksum || ''; await persist();
+        step('pull-journal', ++completed, unread.length);
       }
     }
     async function push() {
@@ -408,12 +471,14 @@
       while (state.pending.length) {
         const ids = state.pending.slice(0, 250), events = [];
         const originals = verifyUploads ? new Map(ids.map(id => [id, stable(state.events[id])])) : null;
+        step('upload-images', 0, ids.length);
         for (const id of ids) {
           const e = clone(state.events[id]);
           if (verifyUploads && (!e || e.id !== id)) throw new Error('送信待ち履歴を確認できません。保存データは保持しています。');
           if (!e.deleted) e.value = await cfg.toCloudValue(e.key, e.value, api);
           if (!verifyUploads) state.events[id] = e;
           events.push(e);
+          step('upload-images', events.length, ids.length);
         }
         const doc = { schema: SCHEMA, namespace: cfg.namespace, saved_at: new Date().toISOString(), device_id: device, data: materialize(Object.fromEntries(events.map(e => [e.id, e]))).data, deleted: events.filter(e => e.deleted), events };
         if (verifyUploads) {
@@ -426,20 +491,23 @@
           // bytes ready for a later pull/retry, with every pending ID retained.
           await persist();
         }
+        step('upload-journal', 0, ids.length);
         const result = await create(cfg.namespace + '-journal-' + uuid() + '.json', new Blob([JSON.stringify(doc)], { type: 'application/json' }), { kind: 'journal' });
         if (verifyUploads) {
           if (typeof result.id !== 'string' || !result.id) throw new Error('Driveの保存結果を確認できません。送信待ちを保持しています。');
+          step('verify-journal', 0, ids.length);
           const saved = await (await request(API + 'files/' + encodeURIComponent(result.id) + '?alt=media')).json();
           if (!verifiedJournalShape(saved) || stable(saved) !== stable(doc))
             throw new Error('Driveに保存した同期履歴の読み戻しが一致しません。送信待ちを保持しています。');
           await acknowledgeVerifiedJournal(result, ids);
+          step('verify-journal', ids.length, ids.length);
         } else {
           state.seen[result.id] = result.md5Checksum || ''; state.pending = state.pending.filter(id => !ids.includes(id)); await persist();
         }
       }
     }
     async function recoverDeletedPrefix(prefix, options = {}) {
-      await ready;
+      await ensureReady();
       const view = materialize(state.events);
       const grouped = new Map();
       for (const e of Object.values(state.events)) {
@@ -466,12 +534,14 @@
     }
 
     async function doSync() {
-      await ready; await captureQueue; await capture();
+      step('preparing');
+      await ensureReady(); await captureQueue; await capture();
       if (!valid()) {
         if (cfg.autoRecoverAuth === true) expire();
         throw authError(detail || '「接続して同期」でGoogleに接続してください。');
       }
       setStatus('同期中');
+      step('account');
       const account = (await (await request(API + 'about?fields=user(permissionId)')).json()).user?.permissionId;
       if (!account) throw new Error('Googleアカウントを確認できません。');
       if (state.account && state.account !== account) throw new Error('この端末のキャッシュと別のGoogleアカウントです。元のアカウントで接続してください。');
@@ -488,6 +558,7 @@
         localSnapshot = clone(initial); state.snapshot = clone(initial); await persist();
       }
       // Import all duplicate legacy files, with remote checksums as shared migration evidence.
+      step('legacy');
       for (const legacy of cfg.legacy || []) {
         for (const f of await list("name='" + legacy.file + "'")) {
           if (state.imports[f.id] === f.md5Checksum && f.md5Checksum) continue;
@@ -497,16 +568,20 @@
           state.imports[f.id] = f.md5Checksum || ''; await persist();
         }
       }
+      step('migration');
       const legacyData = await cfg.migrate?.(api, materialize(state.events));
       if (legacyData) await importValues(legacyData.data, 'supabase', legacyData.timestamps, legacyData.deleted);
       // Restore explicitly returned local-only keys into the durable journal.
       // Module repair functions must exclude remote tombstones and edits.
+      step('repair');
       const repaired = await cfg.repair?.(api, materialize(state.events));
       if (repaired?.data && Object.keys(repaired.data).length)
         await importValues(repaired.data, 'local-repair', repaired.timestamps || {}, repaired.deleted || {});
       await captureQueue; await capture(); await push(); await pull();
       // A user may save while an image is downloading. Rebuild the apply plan if that occurs.
+      let applied = false;
       for (let attempt = 0; attempt < 4; attempt++) {
+        step('apply');
         await captureQueue; await capture(); const version = generation, view = materialize(state.events);
         const prepared = await cfg.prepareApply(view, api);
         if (generation !== version || cfg.isEditing?.()) { if (cfg.isEditing?.()) break; continue; }
@@ -517,15 +592,23 @@
         state.snapshot = clone(localSnapshot);
         state.basis = Object.fromEntries([...heads(state.events)].map(([k, v]) => [k, v.map(e => e.id)]));
         await write; await persist();
+        applied = true;
         break;
       }
+      if (verifyUploads && !applied) {
+        const editing = cfg.isEditing?.(); step(editing ? 'editing' : 'preparing');
+        setStatus('接続済み', editing ? '編集中の内容を保持しています。保存後に受信した変更を反映します。' : '新しい変更を保持しています。次の同期で端末への反映を再試行します。');
+        return;
+      }
       await cfg.afterSync?.(materialize(state.events), api);
-      if (state.pending.length) { timer = setTimeout(() => sync().catch(error), 1500); setStatus('接続済み', '新しい変更を同期待ちです。'); }
-      else { const n = materialize(state.events).conflicts.length; setStatus('同期済み', n ? '同期しました。競合' + n + '件の両方の内容を履歴に保持しました。「競合・バックアップ保存」で確認できます。' : '同期しました。'); }
+      if (state.pending.length) { step('idle'); timer = setTimeout(() => sync().catch(error), 1500); setStatus('接続済み', '新しい変更を同期待ちです。'); }
+      else { const n = materialize(state.events).conflicts.length; lastSuccessAt = Date.now(); lastError = null; step('complete'); setStatus('同期済み', n ? '同期しました。競合' + n + '件の両方の内容を履歴に保持しました。「競合・バックアップ保存」で確認できます。' : '同期しました。'); }
     }
     function sync() {
       if (running) return running;
       const locks = verifyUploads && root.navigator?.locks;
+      const startedAt = Date.now();
+      progress = { stage: typeof locks?.request === 'function' ? 'waiting-lock' : 'preparing', startedAt, stepStartedAt: startedAt, completed: null, total: null };
       const work = typeof locks?.request === 'function'
         ? locks.request(wordSyncLock, { mode: 'exclusive' }, doSync) : doSync();
       running = work.catch(e => { error(e); throw e; }).finally(() => { running = null; });
@@ -592,7 +675,7 @@
     dialog.querySelector('[data-off]').onclick = () => { authVersion++; token = ''; expires = 0; clearTimeout(timer); clearTimeout(expiryTimer); root.PersistentDriveAuth?.pause?.(); setStatus('未接続', 'この端末の自動接続を停止しました。Driveデータと端末の変更は保持しています。'); };
     dialog.querySelector('[data-close]').onclick = () => dialog.close ? dialog.close() : dialog.removeAttribute('open');
     dialog.querySelector('[data-backup]').onclick = async () => {
-      await ready; await captureQueue; const backup = { schema: SCHEMA, namespace: cfg.namespace, saved_at: new Date().toISOString(), device_id: device, ...clone(state), ...materialize(state.events), local: await cfg.read() };
+      await ensureReady(); await captureQueue; const backup = { schema: SCHEMA, namespace: cfg.namespace, saved_at: new Date().toISOString(), device_id: device, ...clone(state), ...materialize(state.events), local: await cfg.read() };
       const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
       a.href = url; a.download = cfg.namespace + '-backup.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
@@ -602,11 +685,11 @@
       if (cfg.storageKeys?.includes(e.key)) { cfg.reload?.(); changed(); }
       else if (cfg.explicitDeletions && e.newValue && e.key?.startsWith(deletionPrefix)) changed();
     });
-    const api = { ready, changed, sync, open, putBlob, getBlob, digest, cache, valid, request, list, create, queryKind, setStatus, recoverDeletedPrefix, view: () => state ? clone(materialize(state.events)) : {data:{},deleted:{},conflicts:[]}, get account() { return state?.account; }, get applying() { return applying; }, status: () => ({ status, detail, pending: state?.pending?.length || 0, conflicts: state ? materialize(state.events).conflicts.length : 0 }) };
+    const api = { get ready() { return ensureReady(); }, changed, sync, open, putBlob, getBlob, digest, cache, valid, request, list, create, queryKind, setStatus, recoverDeletedPrefix, view: () => state ? clone(materialize(state.events)) : {data:{},deleted:{},conflicts:[]}, get account() { return state?.account; }, get applying() { return applying; }, status: () => ({ status, detail, pending: state?.pending?.length || 0, conflicts: state ? materialize(state.events).conflicts.length : 0, progress: clone(progress), lastError: lastError ? clone(lastError) : null, lastSuccessAt }) };
     if (cfg.explicitDeletions) Object.assign(api, { recordDeletions, cancelDeletions });
     if (root.PersistentDriveAuth) { button.hidden = true; prepareAuth(); }
     setStatus('未接続', root.PersistentDriveAuth ? '自動接続を確認しています。' : (cfg.primary() ? 'Googleに再接続してください。Supabase同期は停止中です。' : '接続後にDriveへ移行します。'));
-    ready.catch(error); return Object.freeze(api);
+    initialReady.catch(error); return Object.freeze(api);
   }
   root.FlashcardsDrive = Object.freeze({ install, stable, digest, heads, materialize, wordImageEventEquivalent, wordSyncLock, schema: SCHEMA, scope: SCOPE });
   if (typeof module !== 'undefined' && module.exports) module.exports = root.FlashcardsDrive;

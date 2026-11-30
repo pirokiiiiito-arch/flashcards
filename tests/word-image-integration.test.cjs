@@ -83,7 +83,7 @@ function setup(initial = []) {
   const toolbar = element();
   const api = { applying: false, valid: () => false, changed() { changes++; }, async sync() {}, open() {}, view: () => ({ data: {}, deleted: {} }) };
   const context = {
-    Blob, File, crypto: webcrypto, indexedDB: memoryIDB(), btoa, atob, structuredClone, queueMicrotask,
+    Blob, File, crypto: webcrypto, indexedDB: memoryIDB(), btoa, atob, structuredClone, queueMicrotask, setTimeout, clearTimeout,
     setInterval() {}, addEventListener() {}, console,
     KEY: 'simple_vocab_cards_v1', cards: structuredClone(initial), order: initial.map((_, i) => i), pos: 0, editing: false, isShuffled: false,
     legacyRequests: new Set(),
@@ -323,7 +323,7 @@ test('native image paste field is real editable content and retains text paste i
   assert.ok(ui.includes("isIOSChrome ? 'ペースト欄へ' : '画像を貼り付け'"), 'iPhone Chrome action reflects native paste requirement');
   assert.ok(ui.includes('function clearPasteDiagnostic()'), 'diagnostic resets only explicitly');
   assert.ok(!/dismiss.hidden = !error;\s*pasteDiagnostic.hidden = true/.test(ui), 'status updates must not hide diagnostics');
-  assert.ok(html.includes('word-images-ui.js?v=20261129-auto-sync7'));
+  assert.ok(html.includes('word-images-ui.js?v=20261130-word-sync8'));
 });
 
 function setupCardBackFlipTest() {

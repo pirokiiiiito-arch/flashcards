@@ -4,7 +4,7 @@ local data keys, network recovery, automatic sync timing, and Drive protocol.
 from pathlib import Path
 import hashlib,json,re
 R=Path(__file__).resolve().parents[1]
-BUILD='20261129-auto-sync7'
+BUILD='20261130-word-sync8'
 def read(p):return (R/p).read_text(encoding='utf-8')
 def write(p,s):(R/p).write_text(s,encoding='utf-8')
 def one(s,a,b):
@@ -72,7 +72,7 @@ for path in ['index.html','word-sync-v2.html']:
     s=one(s,'<script src="./drive-sync.js?v='+BUILD+'"></script>','<script src="./word-quiet-sync.js?v='+BUILD+'"></script>\n<script src="./drive-sync.js?v='+BUILD+'"></script>')
     write(path,s)
 s=read('service-worker.js')
-s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v54-back-tap1';",s,count=1)
+s,n=re.subn(r"const CACHE = '[^']+';","const CACHE = 'flashcards-v55-word-sync8';",s,count=1)
 if n!=1:raise RuntimeError('Root worker cache declaration changed')
 s,n=re.subn(r"const BUILD = '[^']+';","const BUILD = '"+BUILD+"';",s,count=1)
 if n!=1:raise RuntimeError('Root worker build declaration changed')

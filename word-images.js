@@ -7,6 +7,7 @@
 })(typeof window === 'object' ? window : globalThis, function (root) {
   'use strict';
   const MAX_BYTES = 20 * 1024 * 1024;
+  const STORAGE_TIMEOUT_MS = 10000;
   const DB_NAME = 'flashcards_drive_cache_v3';
   const LOCAL_PREFIX = 'word-image:';
   const MIME = /^image\/(png|jpeg|webp|gif)$/;
@@ -53,64 +54,84 @@
       ? fail('IMAGE_STORAGE_FULL', '端末の保存容量が不足しているため、画像を保存できませんでした。空き容量を増やしてから再試行してください。', error)
       : fail('IMAGE_STORAGE_UNAVAILABLE', 'このブラウザーに画像を保存・読込できません。ブラウザーの保存設定を確認して再試行してください。', error);
   }
+  function storageTimeout() {
+    return fail('IMAGE_STORAGE_TIMEOUT', '画像の端末保存・読込が時間内に完了しませんでした。保存済みの画像を保持しています。再試行してください。');
+  }
   function openDB() {
     return new Promise((resolve, reject) => {
       if (!root.indexedDB) { reject(storageError()); return; }
       let request, settled = false;
+      const closeResult = () => { try { request?.result?.close(); } catch (_) { /* No connection is available before success. */ } };
+      const stop = error => {
+        if (settled) return;
+        settled = true; root.clearTimeout(timer);
+        // An upgrade may already be in progress. Abort it before closing so a
+        // timed-out open cannot later create stores or continue into a write.
+        try { request?.transaction?.abort(); } catch (_) { /* The request may have already failed. */ }
+        closeResult(); reject(storageError(error));
+      };
+      const timer = root.setTimeout(() => stop(storageTimeout()), STORAGE_TIMEOUT_MS);
       try { request = root.indexedDB.open(DB_NAME, 1); }
-      catch (error) { reject(storageError(error)); return; }
+      catch (error) { stop(error); return; }
       request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains('states')) db.createObjectStore('states');
-        if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');
+        if (settled) {
+          try { request.transaction?.abort(); } catch (_) { /* A late upgrade is never resumed. */ }
+          closeResult(); return;
+        }
+        try {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('states')) db.createObjectStore('states');
+          if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');
+        } catch (error) { stop(error); }
       };
       request.onsuccess = () => {
-        if (settled) { request.result.close(); return; }
-        settled = true;
+        if (settled) { closeResult(); return; }
+        settled = true; root.clearTimeout(timer);
         request.result.onversionchange = () => request.result.close();
         resolve(request.result);
       };
-      request.onerror = () => { settled = true; reject(storageError(request.error)); };
-      request.onblocked = () => {
-        settled = true;
-        reject(fail('IMAGE_STORAGE_BLOCKED', '画像の保存先を開けませんでした。ほかの単語帳タブを閉じて再試行してください。'));
-      };
+      request.onerror = () => stop(request.error);
+      request.onblocked = () => stop(fail('IMAGE_STORAGE_BLOCKED', '画像の保存先を開けませんでした。ほかの単語帳タブを閉じて再試行してください。'));
     });
   }
-  async function readLocal(hash) {
+  async function localTransaction(mode, operation) {
     const db = await openDB();
     try {
       return await new Promise((resolve, reject) => {
-        const tx = db.transaction('blobs', 'readonly');
-        const request = tx.objectStore('blobs').get(LOCAL_PREFIX + hash);
-        tx.oncomplete = () => resolve(request.result);
-        tx.onerror = tx.onabort = () => reject(storageError(tx.error || request.error));
+        let tx, request, requestError, settled = false;
+        const stop = error => {
+          if (settled) return;
+          settled = true; root.clearTimeout(timer);
+          // Abort the real transaction, not just the Promise: staged image
+          // writes must not commit after the caller was told they timed out.
+          try { tx?.abort(); } catch (_) { /* An inactive transaction has no remaining work. */ }
+          reject(storageError(error));
+        };
+        const timer = root.setTimeout(() => stop(storageTimeout()), STORAGE_TIMEOUT_MS);
+        try {
+          tx = db.transaction('blobs', mode);
+          tx.oncomplete = () => {
+            if (settled) return;
+            settled = true; root.clearTimeout(timer); resolve(request?.result);
+          };
+          tx.onerror = tx.onabort = () => stop(tx.error || requestError);
+          request = operation(tx.objectStore('blobs'), current => {
+            current.onerror = () => { requestError = current.error; };
+            return current;
+          });
+        } catch (error) { stop(error); }
       });
     } catch (error) { throw storageError(error); }
     finally { db.close(); }
   }
+  function readLocal(hash) {
+    return localTransaction('readonly', (store, track) => track(store.get(LOCAL_PREFIX + hash)));
+  }
   async function writeLocal(entries) {
     if (!entries.length) return;
-    const db = await openDB();
-    try {
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction('blobs', 'readwrite');
-        let requestError;
-        tx.oncomplete = () => resolve();
-        tx.onerror = tx.onabort = () => reject(storageError(tx.error || requestError));
-        try {
-          const store = tx.objectStore('blobs');
-          for (const [hash, blob] of entries) {
-            const request = store.put(blob, LOCAL_PREFIX + hash);
-            request.onerror = () => { requestError = request.error; };
-          }
-        } catch (error) {
-          try { tx.abort(); } catch (_) { /* An already-aborted transaction is still a failed save. */ }
-          reject(storageError(error));
-        }
-      });
-    } catch (error) { throw storageError(error); }
-    finally { db.close(); }
+    await localTransaction('readwrite', (store, track) => {
+      for (const [hash, blob] of entries) track(store.put(blob, LOCAL_PREFIX + hash));
+    });
   }
   function signature(bytes) {
     const prefix = (...values) => values.every((value, i) => bytes[i] === value);

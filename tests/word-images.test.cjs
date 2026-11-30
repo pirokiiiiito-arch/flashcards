@@ -95,7 +95,7 @@ function memoryIDB({ quota = Infinity, unavailable = false } = {}) {
 }
 function setup(options = {}) {
   const memory = options.memory || memoryIDB(options);
-  const root = { Blob, crypto: webcrypto, indexedDB: memory.indexedDB, btoa, atob };
+  const root = { Blob, crypto: webcrypto, indexedDB: memory.indexedDB, btoa, atob, setTimeout, clearTimeout };
   Object.assign(root, options.runtime || {});
   if (options.api) root.WordDriveSync = options.api;
   vm.runInNewContext(source, { window: root });

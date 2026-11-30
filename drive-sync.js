@@ -51,6 +51,7 @@
     verifyUploads: true,
     autoRecoverAuth: true,
     requestTimeoutMs: 60000,
+    storageTimeoutMs: 10000,
     storageKeys: [KEY], reload: () => { if (!editing) { cards = loadCards(); rebuildOrder(); render(); } },
     read, isEditing: () => editing || !!window.__WORD_RECOVERY_ACTIVE,
     onStatus: statusChanged,
