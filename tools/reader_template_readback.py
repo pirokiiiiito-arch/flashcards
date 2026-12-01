@@ -61,7 +61,7 @@ def capture(html, inventory_path, out, chromium, locations_path=None, *, route='
                 chunk_root.update(hashlib.sha256(chunk).digest())
         # Hash the actual shell as well as the replacement document. Saving
         # the same HTML bytes in two records does not exercise the shelf.
-        for path in ('reader/library/read.html','reader/library/bookmaker-warichu.js','reader/library/storage.js','reader/library/shelf-registration.mjs'):
+        for path in ('reader/library/read.html','reader/library/bookmaker-title-page.js','reader/library/bookmaker-warichu.js','reader/library/storage.js','reader/library/shelf-registration.mjs'):
             report['hostFiles'][path] = sha((site/path).read_bytes())
     runner = readback_runner(Path(__file__).with_suffix('.js'))
     directory = site if route == 'shelf' else html.parent

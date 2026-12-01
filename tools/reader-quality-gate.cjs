@@ -27,6 +27,7 @@ const STATES=new Set(['not_run','passed','failed','needs_source_review','not_app
 const NON_NA=new Set(['G1-01','G1-02','G2-05','G3-01','G4-03','G7-01','G7-02','G7-03','G7-04','G8-01','G8-02','G8-03','G8-04','G8-05','G8-07','G8-08']);
 function allowed(p){return typeof p==='string'&&/^reader\/[A-Za-z0-9_./-]+$/.test(p)&&!p.includes('..');}
 // Restore only the exact opted-in public input shell before validating the frozen legacy engine.
+const TITLE_PAGE_HOST_BLOB='0f793f6d21abd6b6d6cfdfa10ac20dc46b1f071c';
 const INLINE_NOTE_HOST_BLOB='5d0a4ff0860199c254cf47f070bb5908b27dc03d';
 const FAST_RESUME_HOST_BLOB='9e6f8295649f2d317ebd7dde102624ffeabf2e3f';
 const POETRY_RUBY_HOST_BLOB='35992ab2c1ff758d688732d0e5d4c9fd71105322';
@@ -35,6 +36,13 @@ const SAVED_EDITION_HOST_BLOB='9a9450d58f7427459a403d9e23c09ad047ae1723';
 const MANIFEST_ORIGINALS_HOST_BLOB='f83259c8f29cfbc7ddc8bd55c4ea912b09d1dac4';
 const COMPACT_ORIGINALS_HOST_BLOB='a83aadec3e9addb000003da07d5b988e557c18cf';
 function priorNativeInputReader(data){
+  if(blobSHA(data)===TITLE_PAGE_HOST_BLOB){
+    const prior=data.toString('utf8')
+      .replace('<script src="./bookmaker-title-page.js"></script>\n','')
+      .replace('     markup=window.BookmakerTitlePage?.apply(markup) ?? markup;\n','');
+    data=Buffer.from(prior);
+    if(blobSHA(data)!==INLINE_NOTE_HOST_BLOB)throw Error('TITLE_PAGE_HOST_REVERSE_CHECK_FAILED');
+  }
   if(blobSHA(data)===INLINE_NOTE_HOST_BLOB){
     const prior=data.toString('utf8')
       .replace('<script src="./bookmaker-warichu.js"></script>\n','')
@@ -725,4 +733,4 @@ if(require.main===module){
  if(r.errors&&r.errors.length)process.exitCode=1;
  else console.log('SCHEMA PASS ONLY (not OCR certification): '+r.paths+' routes, '+r.managed+' managed, '+r.legacy+' frozen legacy');
 }
-module.exports={INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};
+module.exports={TITLE_PAGE_HOST_BLOB,INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};

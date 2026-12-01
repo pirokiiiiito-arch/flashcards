@@ -87,6 +87,7 @@ test('shelf worker fetches fresh app code and serves the correct reader offline 
  assert.equal(claimed,1);assert.equal(skipped,1);
  assert.ok(entries.has(scope+'app.js?v='+shelfRevision));
  assert.ok(entries.has(scope+'bookmaker-warichu.js'));
+ assert.ok(entries.has(scope+'bookmaker-title-page.js'));
  assert.ok(entries.has(scope+'wh1-reader-routing.js?v='+revision));
  async function fetchRoute(relative,mode='navigate'){
   let response;const work=[];

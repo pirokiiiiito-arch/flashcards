@@ -17,7 +17,7 @@ from zipfile import ZipFile
 from reader_shelf_probe import Reader, SEED
 
 SCOPES = ('body','heading','figure','caption','note','ruby','toc','other')
-HOST = ('read.html','read-wh1-v9.html','bookmaker-warichu.js','wh1-caption-ruby.js','storage.js','wh1-reader-routing.js',
+HOST = ('read.html','read-wh1-v9.html','bookmaker-title-page.js','bookmaker-warichu.js','wh1-caption-ruby.js','storage.js','wh1-reader-routing.js',
         'wh1-pager-v9.js','wh1-figure-viewport-v9.js','wh1-display-check-v9.js','wh1-exact-pagination.js',
         'shelf-registration.mjs','app.js')
 sha = lambda data: hashlib.sha256(data).hexdigest()
