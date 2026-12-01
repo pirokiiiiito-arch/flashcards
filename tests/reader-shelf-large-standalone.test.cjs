@@ -69,3 +69,23 @@ test('untrusted HTML cannot be returned after an inconsistent digest, size or CR
       hash, table, async () => {}, i => 'x-reader-image:' + i), /一致しません/);
   }
 });
+
+test('an unmeasured source jump prefers its first text over a later primary group or a secondary figure caption',()=>{
+  const src=fs.readFileSync(resolve(dir,'large-standalone.js'),'utf8');
+  const from=src.indexOf('    function ensureScan(n)'),to=src.indexOf('    function menu()',from);
+  assert.ok(from>0 && to>from);
+  const secondary=[{kind:'image',scan:5,figure:0}];
+  const mixed=[{kind:'text',scan:6,parts:[{sourceSpans:[{scan:6},{scan:7}]}]}];
+  const direct=[{kind:'text',scan:7,parts:[{sourceSpans:[{scan:7}]}]}];
+  function locate(candidates,positionForPage) {
+    let selected;
+    const ctx={window:{BookLayout:{positionForPage}},complete:false,scans:new Map([[7,candidates]]),
+      figures:[{id:'plate'}],figureScans:new Map([['plate',[5,7]]]),measure:g=>g,choose:g=>{selected=g;}};
+    vm.runInNewContext(src.slice(from,to)+'\nensureScan(7);',ctx);
+    return selected;
+  }
+  assert.equal(locate([secondary,mixed,direct],()=>{}),mixed);
+  assert.equal(locate([secondary,direct],()=>{}),direct);
+  assert.equal(locate([secondary],()=>{}),secondary);
+  assert.equal(locate([secondary,mixed,direct],undefined),direct);
+});

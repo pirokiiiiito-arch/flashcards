@@ -95,8 +95,7 @@ test('does not pull ordinary unqualified v17 chapter headings into the figure',(
   assert.equal(book.entries.filter(row=>row.type==='heading').length,1);
   assert.equal(plate.caption.startsWith('庭園'),false);
 });
-test('verified OCR wraps and chapter title lines are display metadata only',()=>{
-  const native = engine + `
+const rowEngine = engine + `
     window.nativeRow = (b) => ({sourceJoined:b.joinPrevious===true});
     window.paint = function(row, p) {
       const classes = [];
@@ -109,6 +108,13 @@ test('verified OCR wraps and chapter title lines are display metadata only',()=>
       return {classes,text:p.displayText};
     };
   `;
+function readRows(entries,sha=edition) {
+  const book = {entries:structuredClone(entries)};
+  const window = {READER_BOOK:book};
+  vm.runInNewContext(apply(rowEngine,sha),{window,Intl,document});
+  return {book,window};
+}
+test('verified OCR wraps and chapter title lines are display metadata only',()=>{
   const hd = (scan,i,text) => {
     const id = 'p000'+scan+'-l00'+i;
     return {kind:'text',id,sourceHeadingId:id,type:'heading',level:2,scan,order:i-1,text};
@@ -124,13 +130,7 @@ test('verified OCR wraps and chapter title lines are display metadata only',()=>
   const other = {kind:'text',type:'body',id:'p00023-l002',scan:23,sourceRef:[23,1],text:'庭園'};
   const entries=[firstBreak, heads[0],{kind:'break'},heads[1],{kind:'break'},heads[2],
     ...lines.slice(0,10),figure(1),figure(2),...lines.slice(10),{kind:'break'},after,other];
-  function read(sha) {
-    const book = {entries:structuredClone(entries)};
-    const window = {READER_BOOK:book};
-    vm.runInNewContext(apply(native,sha),{window,Intl,document});
-    return {book,window};
-  }
-  const {book,window} = read(edition);
+  const {book,window}=readRows(entries);
   const rows = book.entries;
   assert.deepEqual(rows.slice(0,4).map(x=>x.id||x.kind),
     ['break',...heads.map(x=>x.id)]);
@@ -149,9 +149,119 @@ test('verified OCR wraps and chapter title lines are display metadata only',()=>
     assert.equal(window.paint(row,{displayText:row.text}).classes.includes('continued'),n===14);
   }
   assert.equal(window.nativeRow(rows.at(-1)).sourceJoined,false);
-  const untouched=read('other');
+  const untouched=readRows(entries,'other');
   assert.deepEqual(untouched.book.entries,entries);
   assert.equal(untouched.window.nativeRow(untouched.book.entries.find(x=>x.id===lines[1].id)).sourceJoined,false);
+});
+test('certified wraps can resume after a figure without joining across it or changing a source row',()=>{
+  const starts = new Set([7,14,17,22,27,36,46,56]);
+  const flush = new Set([1,40,58]);
+  const entries=[];
+  let ordinal=0;
+  for(let i=1;i<=60;i++) {
+    if(i===39 || i===57) {
+      entries.push({kind:'image',scan:23,id:'garden-'+i,caption:'庭園の図',src:'crop',sourceScans:[23]});
+    } else if(i!==41) {
+      entries.push({kind:'text',type:i===59?'heading':'body',scan:23,
+        id:'p00023-l'+String(i).padStart(3,'0'),sourceRef:[23,ordinal++],text:'庭園の植生'});
+    }
+  }
+  const {book,window}=readRows(entries);
+  assert.deepEqual(book.entries,entries);
+  for(const row of book.entries.filter(r=>r.kind==='text')) {
+    const i=Number(row.id.slice(-3));
+    assert.equal(window.nativeRow(row).sourceJoined,i<59 && !starts.has(i) && !flush.has(i),row.id);
+    assert.equal(window.paint(row,{displayText:row.text}).classes.includes('continued'),flush.has(i),row.id);
+  }
+});
+test('signed wraps require consecutive original body rows with no intervening barrier',()=>{
+  const one={kind:'text',type:'body',scan:23,id:'p00023-l001',sourceRef:[23,0],text:'山野'};
+  const two={...one,id:'p00023-l002',sourceRef:[23,1],text:'の花'};
+  const withBarrier=(rows)=>{const {book,window}=readRows(rows);return window.nativeRow(book.entries.at(-1)).sourceJoined;};
+  assert.equal(withBarrier([one,two]),true);
+  assert.equal(withBarrier([one,{kind:'break'},two]),false);
+  assert.equal(withBarrier([{...one,type:'caption'},two]),false);
+  assert.equal(withBarrier([one,{...two,type:'note'}]),false);
+  assert.equal(withBarrier([one,{...two,lineBefore:true}]),false);
+  assert.equal(withBarrier([one,{...two,printedContents:{label:'庭',number:'1'}}]),false);
+  assert.equal(withBarrier([one,{...two,id:'p00024-l002'}]),false);
+  assert.equal(withBarrier([one,{...two,sourceRef:[23,2]}]),false);
+});
+test('the verified prose ledger reflows only the measured runs in early, middle and late originals',()=>{
+  for(const [scan,first,last] of [[42,18,22],[258,16,19],[535,18,19]]) {
+    const entries=[];
+    for(let n=first-2;n<=last+1;n++) entries.push({
+      kind:'text',type:'body',scan,sourceRef:[scan,n-1],text:'庭園を巡る',
+      id:'p'+String(scan).padStart(5,'0')+'-l'+String(n).padStart(3,'0')
+    });
+    const {book,window}=readRows(entries);
+    assert.deepEqual(book.entries,entries);
+    assert.deepEqual(book.entries.filter(r=>window.nativeRow(r).sourceJoined).map(r=>r.sourceRef[1]+1),
+      Array.from({length:last-first+1},(_,i)=>i+first));
+  }
+});
+test('a shared reader page retains the selected original and exact bookmarked grapheme',()=>{
+  const hooks = `
+function readPoint(){const p=readStored()||initialPosition;return Math.max(0,Number(p?.point)||0)}
+function persist(){
+   const p=shownPage,v={schema:'standard-reader-position-v2',bookId,
+   point:p?.start||0,scan:p?.scan||1,font,updatedAt:Date.now()};
+   window.saved=v;
+}
+function pageAt(point){return point;}
+window.reader=Object.freeze({foo:0,
+ gotoPage:n=>gotoPage(n)});
+  `;
+  const go = `
+    const pages=api.pageManifest();
+    let i = pages.findIndex(page => page.scan === n);
+    if (i === -1) i = pages.findIndex(page => includesScan(page, n));
+    if (i<0) return;
+    remember(pages[i],n);
+    api.gotoPage(i);
+    reflectAnchor();`;
+  const layout = `
+  const anchors=new Map(), remember=(p,n)=>anchors.set(p.start,n);
+  const plates=[{sourceScans:[20,24]}];
+  const api=window.api;
+  const includesScan=(p,n)=>p.scan===n||p.sourceSpans?.some(s=>s.scan===n);
+  const reflectAnchor=()=>{};
+  const decorate=()=>false, install=()=>{}, safeCaptionEnd=()=>1;
+  window.jump=n=>{${go}};
+  return {decorate, install, caption, safeCaptionEnd};`;
+  const source=rowEngine.replace('  return {caption};',layout)+hooks;
+  const a={sourceStart:4,sourceEnd:11,scan:22},b={sourceStart:0,sourceEnd:6,scan:23};
+  const page={start:20,end:33,kind:'text',scan:22,sourceSpans:[a,b],parts:[{sourceSpans:[a,b]}]};
+  const second={start:33,end:50,kind:'text',scan:23,sourceSpans:[b]};
+  const seen=[];
+  const initialPosition={scan:23,point:30};
+  const window={READER_BOOK:{entries:[]},api:{
+    pageManifest:()=>[page,second],gotoPage:i=>seen.push(i),persistOriginal:n=>seen.push(n)
+  }};
+  const menuDocument={...document,createElement(tag) {
+    const el=node(tag);
+    el.addEventListener=(kind,fn)=>{el[kind]=fn;};
+    return el;
+  }};
+  const ctx={window,Intl,document:menuDocument,shownPage:page,initialPosition,bookId:'garden',font:20};
+  Object.defineProperty(ctx,'BookLayout',{get:()=>window.BookLayout});
+  vm.createContext(ctx);
+  vm.runInContext(apply(source,edition),ctx);
+  vm.runInContext('persist()',ctx);
+  assert.deepEqual([window.saved.scan,window.saved.point],[23,30]);
+  assert.equal(vm.runInContext('pageAt(shownPage.start)',ctx),30);
+  assert.equal(vm.runInContext('pageAt(7)',ctx),7);
+  vm.runInContext('persist(22)',ctx);
+  assert.deepEqual([window.saved.scan,window.saved.point],[22,20]);
+  vm.runInContext('persist(23)',ctx);
+  assert.deepEqual([window.saved.scan,window.saved.point],[23,27]);
+  window.jump(23);
+  assert.deepEqual(seen,[0,23]);
+  const list=node('div'),opened=[];
+  window.BookLayout.originalMenu(list,[{kind:'image',scan:20,figure:0},page],n=>opened.push(n));
+  assert.deepEqual(list.children.map(el=>el.textContent),['原本 20・画像','原本 22・本文','原本 23・本文','原本 24・画像']);
+  list.children[2].click();
+  assert.deepEqual(opened,[23]);
 });
 test('a source-checked heading glyph changes only on the matching signed sheet, with raw comparison intact',()=>{
   const raw = '(庭のパ' + 'あ'.repeat(9) + ')';

@@ -284,9 +284,12 @@
       let indirect;
       for (const group of candidates) {
         const result = measure(group);
-        if (result.some(p => p.scan === n)) { choose(group); return; }
-        if (!indirect && result.some(p => p.parts?.some(part => part.sourceSpans?.some(span => span.scan === n))
-          || p.kind === 'image' && figureScans.get(figures[p.figure].id)?.includes(n))) indirect = group;
+        const sourceText = result.some(p => p.parts?.some(part => part.sourceSpans?.some(span => span.scan === n)));
+        if (result.some(p => p.scan === n) || (window.BookLayout?.positionForPage && sourceText)) {
+          choose(group); return;
+        }
+        if (!indirect && (sourceText || result.some(p => p.kind === 'image' &&
+            figureScans.get(figures[p.figure].id)?.includes(n)))) indirect = group;
       }
       if (indirect) choose(indirect);
     }

@@ -119,6 +119,7 @@ THE SOFTWARE.
 <script src="./bookmaker-title-page.js"></script>
 <script src="./bookmaker-figures.js"></script>
 <script src="./bookmaker-history-figure.js"></script>
+<script src="./bookmaker-history-text.js"></script>
 <script src="./wh1-caption-ruby.js"></script>
 <script src="./wh1-exact-pagination.js"></script>
 <script id="wh2-unified-swipe-host-v1">
@@ -1451,6 +1452,7 @@ async function loadBook(file,shouldSave=true){
     if(m.template_profile==='world_history_1' && m.originalImageHandling==='blob-v1'){
      markup=window.BookmakerFigures.apply(markup,m.sha256);
      markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;
+     markup=window.BookmakerHistoryText.apply(markup);
     }
     // BEGIN BookMaker history body geometry
     if(m.template_profile==='world_history_1' && m.originalImageHandling==='blob-v1' &&

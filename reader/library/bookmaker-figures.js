@@ -9,18 +9,164 @@
     const continuations = new WeakSet();
     const unindented = new WeakSet();
     const suppressedBreaks = new Set();
-    // Printed paragraph starts in the affected scan, verified from the original.
-    const starts = new Set([1,3,8,16,22,35,45,50]);
+    // Inclusive pairs of original line IDs. Only these source-checked soft
+    // wraps feed the reader's own paragraph, ruby and source-span machinery.
+    const wraps = {
+      22: [2,2,4,7,9,10,15,15,17,21,23,34,36,44,46,49,51,56],
+      23: [2,6,8,13,15,16,18,21,23,26,28,35,37,38,42,45,47,55],
+      27: [23,26],
+      31: [44,47],
+      40: [28,30],
+      42: [18,22,39,43],
+      43: [23,25],
+      50: [29,30],
+      52: [32,34],
+      55: [17,19],
+      59: [11,16],
+      63: [15,18],
+      64: [16,19,32,33],
+      72: [46,48],
+      84: [24,25],
+      87: [4,8,39,43],
+      88: [55,56],
+      98: [9,10,48,52],
+      102: [16,18],
+      104: [47,51],
+      105: [20,22],
+      106: [10,12],
+      109: [11,15],
+      111: [15,17],
+      114: [11,12],
+      117: [20,21],
+      122: [25,27,39,40],
+      126: [52,53],
+      128: [25,26,33,34],
+      133: [13,15],
+      141: [47,52],
+      148: [22,25],
+      149: [17,20],
+      150: [19,25,34,37],
+      152: [14,15],
+      155: [47,47],
+      159: [18,18],
+      165: [12,14],
+      166: [14,15],
+      167: [36,36],
+      169: [5,6],
+      174: [23,25,37,39],
+      177: [26,27],
+      181: [14,18],
+      194: [14,17],
+      199: [27,29],
+      200: [12,14],
+      201: [18,22],
+      208: [22,23],
+      211: [53,54],
+      214: [13,15,24,29],
+      220: [42,43,45,46],
+      221: [18,20],
+      222: [14,15,45,51],
+      224: [38,42],
+      226: [18,20],
+      229: [15,17],
+      231: [21,23],
+      239: [42,44],
+      241: [13,14],
+      242: [41,41,54,56],
+      244: [31,34,41,46],
+      247: [17,18],
+      252: [18,19],
+      258: [16,19],
+      259: [39,41],
+      263: [17,20],
+      271: [13,15,28,28],
+      273: [12,15,44,48],
+      274: [29,30,33,36],
+      275: [14,16,18,18],
+      277: [4,5],
+      278: [13,15],
+      281: [42,44,55,57],
+      285: [14,16],
+      287: [13,14],
+      300: [14,15,17,18,48,50],
+      302: [3,5],
+      303: [46,48],
+      304: [14,16],
+      305: [18,20,37,39],
+      306: [48,53],
+      309: [12,14,45,48],
+      310: [17,19],
+      333: [12,14],
+      337: [46,51],
+      340: [18,21],
+      341: [16,17],
+      343: [54,54],
+      344: [52,53],
+      350: [52,53],
+      355: [16,18],
+      356: [33,35],
+      357: [3,4],
+      359: [40,41,47,51],
+      360: [13,15],
+      365: [14,16],
+      367: [21,23,25,29],
+      372: [10,10],
+      377: [46,47],
+      382: [36,37],
+      386: [12,12],
+      393: [33,35],
+      395: [19,21],
+      403: [10,11],
+      411: [42,46],
+      412: [4,6],
+      416: [12,15,42,44],
+      417: [18,21],
+      428: [25,25],
+      433: [4,7],
+      434: [18,20],
+      435: [11,13],
+      439: [9,10],
+      443: [16,18],
+      445: [22,24,33,33,41,45],
+      447: [11,13,15,18],
+      448: [23,27],
+      511: [16,18,31,33],
+      512: [30,32],
+      516: [18,19],
+      519: [30,31],
+      524: [26,27],
+      526: [17,18],
+      535: [18,19],
+      540: [19,19],
+      542: [21,24]
+    };
+    // These printed runs resume flush after a barrier or at the start of a scan.
+    // They still begin a new native block, so figures keep their original place.
+    const flush = {
+      22: [14],
+      23: [1,40,58]
+    };
+    function includesLine(ranges,n) {
+      for (let i=0; i<ranges.length && ranges[i]<=n; i+=2) {
+        if (n<=ranges[i+1]) return true;
+      }
+      return false;
+    }
     let printedHeading;
     for (let i = 0; i < book.entries.length; i++) {
       const row = book.entries[i];
-      if (row.scan === 22 && row.type === 'body' && row.sourceRef?.[0] === 22) {
-        const match = /^p00022-l(\d{3})$/.exec(row.id);
-        const n = match && Number(match[1]);
+      if (row.scan === 23 && row.id === 'p00023-l059' && row.sourceHeadingId === row.id &&
+          row.type === 'heading' && row.level === 1 && row.sourceRef?.[1] === 55) {
+        row.printedHeadingStyle = 'ordinary';
+      }
+      if (wraps[row.scan] && row.kind === 'text' && row.type === 'body' &&
+          row.sourceRef?.[0] === row.scan && !row.lineBefore && !row.printedContents && !row.printedContentsText) {
+        const match = /^p(\d{5})-l(\d{3,})$/.exec(row.id);
+        const n = match && Number(match[1]) === row.scan ? Number(match[2]) : 0;
         const previous = book.entries[i-1];
-        if (n === 14 && previous?.id === 'p00022-f002') unindented.add(row);
-        if ((n >= 2 && n <= 10 || n >= 15 && n <= 56) && !starts.has(n) &&
-            previous?.type === 'body' && previous.scan === row.scan &&
+        if (flush[row.scan]?.includes(n)) unindented.add(row);
+        if (includesLine(wraps[row.scan],n) && previous?.kind === 'text' &&
+            previous.type === 'body' && previous.scan === row.scan && previous.sourceRef?.[0] === row.scan &&
             previous.sourceRef?.[1] + 1 === row.sourceRef[1]) continuations.add(row);
       }
       if (row.scan !== 21 || row.type !== 'heading') continue;
@@ -154,6 +300,86 @@
     };
   }
 
+  // A reader page can contain the end of one original and the beginning of
+  // another. Index the actual grapheme spans so a bookmark retains both its
+  // original and its point when the same text wraps differently.
+  function pointInOriginal(page, saved, requested, remembered) {
+    const fallback={point:page.start,scan:page.scan};
+    if (page.kind!=='text') return fallback;
+    const starts=new Map();
+    let at=page.start, containing;
+    for (const part of page.parts) {
+      for (const span of part.sourceSpans || []) {
+        const end=at+span.sourceEnd-span.sourceStart;
+        if (end>at && !starts.has(span.scan)) starts.set(span.scan,at);
+        if (saved && at<=saved.point && saved.point<end) containing=span.scan;
+        at=end;
+      }
+    }
+    if (at!==page.end || !starts.size) return fallback;
+    const scan=[requested,containing && saved.scan,remembered,page.scan].find(n=>starts.has(n));
+    return scan ? {point:containing===scan ? saved.point : starts.get(scan),scan} : fallback;
+  }
+
+  function listOriginalPages(list,pages,plates,open) {
+    const sections=new Map(), secondary=new Set();
+    for (const page of pages) {
+      if (!sections.has(page.scan)) sections.set(page.scan,page.kind);
+      for (const part of page.parts || []) {
+        for (const span of part.sourceSpans || []) if (!sections.has(span.scan)) sections.set(span.scan,'text');
+      }
+      if (page.kind==='image') {
+        for (const n of plates[page.figure]?.sourceScans || []) secondary.add(n);
+      }
+    }
+    for (const n of secondary) if (!sections.has(n)) sections.set(n,'image');
+    for (const n of [...sections.keys()].sort((a,b)=>a-b)) {
+      const btn=document.createElement('button');
+      btn.type='button';btn.className='menu-item';
+      btn.textContent='原本 '+n+(sections.get(n)==='image'?'・画像':'・本文');
+      btn.addEventListener('click',()=>open(n));
+      list.append(btn);
+    }
+  }
+
+  function applySourcePositions(reader) {
+    const lookup='    let i = pages.findIndex(page => page.scan === n);\n' +
+      '    if (i === -1) i = pages.findIndex(page => includesScan(page, n));';
+    const exported='  return {decorate, install, caption, safeCaptionEnd};';
+    const fields="   point:p?.start||0,scan:p?.scan||1,font,updatedAt:Date.now()};";
+    const menu="  const seen=new Set();pages.forEach((p,i)=>{\n"+
+      "   if(seen.has(p.scan))return;seen.add(p.scan);\n"+
+      "   const btn=document.createElement('button');btn.type='button';btn.className='menu-item';\n"+
+      "   btn.textContent='原本 '+p.scan+(p.kind==='image'?'・画像':'・本文');\n"+
+      "   btn.addEventListener('click',()=>{gotoPage(i);closeDialogs()});list.append(btn);\n  });";
+    const hooks=[
+      [lookup,'    let i = pages.findIndex(page => page.scan === n || page.sourceSpans?.some(span => span.scan === n));\n' +
+        '    if (i === -1) i = pages.findIndex(page => includesScan(page, n));'],
+      ['    api.gotoPage(i);\n    reflectAnchor();',
+        "    api.gotoPage(i);\n    if (pages[i].kind === 'text') api.persistOriginal(n);\n    reflectAnchor();"],
+      [exported, '  const pointInOriginal = ' + pointInOriginal + ';\n' +
+        '  function positionForPage(page, saved, requested) {\n' +
+        '    const old = anchors.get(page.start);\n' +
+        '    const pos = pointInOriginal(page, saved, requested, old);\n' +
+        '    if (pos.scan !== (old ?? page.scan)) remember(page, pos.scan);\n' +
+        '    return pos;\n  }\n' +
+        '  const listOriginalPages = '+listOriginalPages+';\n'+
+        exported.replace('safeCaptionEnd','safeCaptionEnd, positionForPage, originalMenu:(l,p,f)=>listOriginalPages(l,p,plates,f)')],
+      ['function readPoint(){const p=readStored()||initialPosition;return Math.max(0,Number(p?.point)||0)}',
+        'let heldPosition=initialPosition;\nfunction readPoint(){return Math.max(0,Number(heldPosition?.point)||0)}'],
+      ['function persist(){','function persist(requested){'],
+      [fields, '   ...BookLayout.positionForPage(p,heldPosition,requested),font,updatedAt:Date.now()};\n heldPosition=v;'],
+      ['function pageAt(point){',
+        'function pageAt(point){\n if(shownPage && point===shownPage.start){\n' +
+        '  const held=heldPosition;\n' +
+        '  if(held && point<=held.point && held.point<shownPage.end)point=held.point;\n }'],
+      [' gotoPage:n=>gotoPage(n)});',' persistOriginal:n=>persist(n),gotoPage:n=>gotoPage(n)});']
+    ];
+    if (!hooks.every(([from])=>reader.includes(from))) return reader;
+    for (const [from,to] of hooks) reader=reader.replace(from,()=>to);
+    return reader.replace(menu,'  BookLayout.originalMenu(list,pages,n=>{window.StandardReader.gotoScan(n);closeDialogs()});');
+  }
+
   function apply(markup, sha256) {
     const legacy = sha256 === 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2';
     const hook = 'window.BookLayout = (() => {', start = markup.lastIndexOf(hook);
@@ -172,6 +398,7 @@
       reader = reader.replace(heading, heading + '\n      bookmakerLegacyText.correctHeading(row, p);')
         .replace(paragraph, paragraph + "\n      if (bookmakerLegacyText.unindented.has(row)) el.classList.add('continued');")
         .replaceAll(join, join + '||bookmakerLegacyText.continuations.has(b)');
+      reader = applySourcePositions(reader);
     }
     return markup.slice(0,start) + init + reader.replace(signature, signature +
       '\n    if (!paintSheetCaption(el, figure, start, text, write, paintNativeCaption))' +

@@ -254,11 +254,13 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v51-whole-book-ocr-20261201','private-bookshelf-shell-v50-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v52-whole-book-ocr-20261201','private-bookshelf-shell-v51-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
-  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v51-whole-book-ocr-20261201','private-bookshelf-shell-v49-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v52-whole-book-ocr-20261201','private-bookshelf-shell-v50-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
-  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v51-whole-book-ocr-20261201','private-bookshelf-shell-v47-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v52-whole-book-ocr-20261201','private-bookshelf-shell-v49-whole-book-ocr-20261201'));
+  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v52-whole-book-ocr-20261201','private-bookshelf-shell-v47-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
@@ -755,6 +757,7 @@ test('only the reviewed caption-ruby host and signed proofreading shelf assets a
   ['bookmaker-history-figure.js',/REGISTRATION_FILE_CHANGED/],
   ['standalone-stream-check.js',/REGISTRATION_FILE_CHANGED/],
   ['large-standalone.js',/REGISTRATION_FILE_CHANGED/],
+  ['bookmaker-history-text.js',/REGISTRATION_FILE_CHANGED/],
   ['large-book-cache.js',/REGISTRATION_FILE_CHANGED/],
   ['large-book-images.js',/REGISTRATION_FILE_CHANGED/],
   ['wh1-caption-ruby.js',/REGISTRATION_FILE_CHANGED/],

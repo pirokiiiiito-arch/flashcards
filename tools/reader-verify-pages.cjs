@@ -13,7 +13,7 @@ const shelfFiles=[
  ['reader/library/sw.js','script'],['reader/library/shelf-registration.mjs','script'],
  ['reader/library/ocr-draft.mjs','script'],
  ['reader/library/bookmaker-figures.js','script'],['reader/library/bookmaker-history-body.css','style'],
- ['reader/library/bookmaker-history-figure.js','script'],
+ ['reader/library/bookmaker-history-figure.js','script'],['reader/library/bookmaker-history-text.js','script'],
  ['reader/library/standalone-stream-check.js','script'],
  ['reader/library/large-standalone.js','script'],
  ['reader/library/large-book-cache.js','script'],
