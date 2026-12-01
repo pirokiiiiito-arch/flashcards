@@ -161,5 +161,224 @@
     return result.finish();
   }
 
-  root.LargeStandalone = {unpack};
+  // The function is inserted into the standard engine's closure, where it can
+  // call its original measurer and renderer without serializing private data.
+  function createLargeBookPagination() {
+    const groups = [], scans = new Map(), defer = flow.some(row => row.deferUntilContinuation);
+    let items = [], sourceEnd = 0, start = 0;
+    function closeGroup() {
+      if (!items.length) return;
+      const group = {items, start, end:sourceEnd, index:groups.length, pages:null};
+      groups.push(group);
+      const seen = new Set();
+      for (const item of items) {
+        const entry = item.kind === 'text' ? blocks[item.block] : figures[item.figure];
+        for (const n of [entry.scan, ...(book.entries?.[0] && item.kind === 'image' ? figureScans.get(entry.id) || [] : [])]) {
+          if (seen.has(n)) continue;
+          seen.add(n);
+          if (!scans.has(n)) scans.set(n, []);
+          scans.get(n).push(group);
+        }
+      }
+      start = sourceEnd;
+      items = [];
+    }
+    const figureScans = new Map((book.entries || []).filter(e => e.kind === 'image' && e.sourceScans).map(e => [e.id, e.sourceScans]));
+    for (const item of flow) {
+      if (item.kind === 'break') { closeGroup(); continue; }
+      // A deferred figure is tied to its next logical paragraph. When any are
+      // present, only the engine's explicit break is an independent boundary.
+      if (!defer && item.kind === 'image') closeGroup();
+      items.push(item);
+      sourceEnd += item.kind === 'text' ? blocks[item.block].units.length : Math.max(1, figures[item.figure].units.length);
+      if (!defer && item.kind === 'image') closeGroup();
+    }
+    closeGroup();
+
+    let current, complete = false, geometry = '', cursor = 0, timer, hidden = false;
+    function measure(group) {
+      if (!group.pages) {
+        group.pages = paginateAll(group.items, group.start);
+        if (!group.pages.length || group.pages.at(-1).end !== group.end) throw Error('読書位置と組版結果が一致しません');
+      }
+      return group.pages;
+    }
+    function choose(group) {
+      if (group === current) return;
+      const result = measure(group);
+      pendingPaint = null;
+      current = group;
+      pages = result;
+      index = -1;
+    }
+    function countLabel() {
+      if (complete) return (index + 1) + ' / ' + pages.length;
+      let before = 0;
+      for (const group of groups) {
+        if (group === current) return (before + index + 1) + ' / …';
+        if (!group.pages) break;
+        before += group.pages.length;
+      }
+      return 'ページ数を計算中';
+    }
+    function refreshCounter() {
+      if (!shownPage || pages[index] !== shownPage) return;
+      $('page-major').textContent = countLabel();
+      $('progress-fill').style.width = (100 * (complete ? (index+1)/pages.length : shownPage.end/sourceEnd)).toFixed(2) + '%';
+      updatePageButtons(index);
+    }
+    function finish() {
+      const target = pages[index], ticket = pendingPaint;
+      pages = groups.flatMap(group => group.pages);
+      complete = true;
+      index = Math.max(0, pages.indexOf(shownPage || target));
+      if (ticket) ticket.target = pages.indexOf(ticket.page);
+      refreshCounter();
+      menuRefresh();
+    }
+    function queue() {
+      if (!complete && !hidden && !document.hidden && timer == null) timer = setTimeout(pump, 20);
+    }
+    function pump() {
+      timer = null;
+      if (hidden || document.hidden || complete) return;
+      try {
+        const until = performance.now() + 10;
+        do {
+          if (cursor >= groups.length) { finish(); return; }
+          measure(groups[cursor++]);
+        } while (performance.now() < until);
+        // As earlier pages become known, the current page number can be shown.
+        if (shownPage && pages[index] === shownPage && $('page-major').textContent === 'ページ数を計算中')
+          refreshCounter();
+        queue();
+      } catch (error) {
+        warning = String(error.message || error);
+        $('shelf-status').textContent = warning;
+      }
+    }
+    function rebuild(point) {
+      const box = sheet.getBoundingClientRect(), style = getComputedStyle(measureText);
+      const next = JSON.stringify([font, box.width, box.height, style.fontFamily, style.fontSize,
+        style.lineHeight, style.letterSpacing, style.writingMode, style.paddingTop, style.paddingLeft]);
+      if (geometry === next) { queue(); return; }
+      geometry = next;
+      clearTimeout(timer); timer = null;
+      for (const group of groups) group.pages = null;
+      current = null;
+      cursor = 0;
+      complete = groups.length === 0;
+      if (complete) { pages = []; index = 0; render(); menuRefresh(); return; }
+      const group = groups.find(g => g.end > point) || groups.at(-1);
+      choose(group);
+      index = pageAt(point);
+      warning = '';
+      render();
+      if (groups.length === 1) { finish(); return; }
+      if (!$('menu-backdrop').hidden) menuRefresh();
+      queue();
+    }
+    function ensureScan(n) {
+      if (complete) return;
+      const candidates = scans.get(n) || [];
+      let indirect;
+      for (const group of candidates) {
+        const result = measure(group);
+        if (result.some(p => p.scan === n)) { choose(group); return; }
+        if (!indirect && result.some(p => p.parts?.some(part => part.sourceSpans?.some(span => span.scan === n))
+          || p.kind === 'image' && figureScans.get(figures[p.figure].id)?.includes(n))) indirect = group;
+      }
+      if (indirect) choose(indirect);
+    }
+    function menu() {
+      if (complete) return false;
+      const list = $('menu-items');
+      list.replaceChildren();
+      for (const n of scans.keys()) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'menu-item'; button.textContent = '原本 ' + n;
+        button.onclick = () => {
+          if (window.StandardReader.gotoScan) window.StandardReader.gotoScan(n);
+          else { ensureScan(n); gotoPage(Math.max(0, pages.findIndex(p => p.scan === n))); }
+          closeDialogs();
+        };
+        list.append(button);
+      }
+      return true;
+    }
+    function step(delta) {
+      if (complete || !current) return false;
+      const next = (pendingPaint?.target ?? index) + delta;
+      if (next >= 0 && next < pages.length) return false;
+      const neighbor = groups[current.index + Math.sign(delta)];
+      if (neighbor) { choose(neighbor); render(delta > 0 ? 0 : pages.length - 1); }
+      return true;
+    }
+    function first() { if (!complete && groups.length) choose(groups[0]); gotoPage(0); }
+    window.addEventListener('pagehide', () => { hidden = true; clearTimeout(timer); timer = null; });
+    window.addEventListener('pageshow', () => { hidden = false; if (geometry) queue(); });
+    document.addEventListener('visibilitychange', () => { if (geometry) queue(); });
+    document.fonts?.addEventListener?.('loadingdone', () => { geometry = ''; schedule(); });
+    return {get complete() { return complete; }, rebuild, ensureScan, step, first, menu, refreshCounter,
+      before:() => !complete && current?.index > 0,
+      after:() => !complete && current?.index < groups.length - 1};
+  }
+
+  function prepareLayout(markup) {
+    const at = markup.indexOf(bookTag);
+    const end = at < 0 ? -1 : markup.indexOf('</script>', at + bookTag.length);
+    if (end < 0) return markup;
+    const head = markup.slice(0, end + 9), tail = markup.slice(end + 9);
+    // Only install when all of the shipped standard engine hooks match, within
+    // the same script. Novel, poetry and other reader engines retain their code.
+    const fits = `function fitsParts(existing,additional){
+ const fragment=document.createDocumentFragment();
+ for(const p of existing)fragment.append(partNode(p));
+ if(additional)fragment.append(partNode(additional));
+ measureText.replaceChildren(fragment);return fitsInk(measureText);
+}`;
+    const replacements = [
+      [fits, `const largePages=(${createLargeBookPagination.toString()})();
+let measuredParts=[];
+function fitsParts(existing,additional){
+ let same=0;
+ while(same<existing.length && same<measuredParts.length && existing[same]===measuredParts[same])same++;
+ if(!same)measureText.replaceChildren();
+ else for(let i=measuredParts.length;i>same;i--)measureText.lastChild.remove();
+ measuredParts.length=same;
+ for(let i=same;i<existing.length;i++){measureText.append(partNode(existing[i]));measuredParts.push(existing[i]);}
+ if(additional){measureText.append(partNode(additional));measuredParts.push(additional);}
+ return fitsInk(measureText);
+}`],
+      ['function paginateAll(){\n const out=[];let at=0,pending=[]', 'function paginateAll(items=flow,firstPoint=0){\n const out=[];let at=firstPoint,pending=[]'],
+      [' for(const item of flow){\n  if(item.kind===\'text\'){\n   const b=blocks[item.block];', ' for(const item of items){\n  if(item.kind===\'text\'){\n   const b=blocks[item.block];'],
+      [`  const point=pages[index]?.start??readPoint();
+  syncMeasure();
+  pages=paginateAll();
+  index=pageAt(point);warning='';render();menuRefresh();`, `  const point=shownPage?.start??readPoint();
+  syncMeasure();
+  largePages.rebuild(point);`],
+      ["$('prev').disabled=target===0&&index===0;","$('prev').disabled=target===0&&index===0&&!largePages.before();"],
+      ["$('next').disabled=target===pages.length-1&&index===pages.length-1;","$('next').disabled=target===pages.length-1&&index===pages.length-1&&!largePages.after();"],
+      [" updatePageButtons(index);\n $('shelf-status')", " updatePageButtons(index);largePages.refreshCounter();\n $('shelf-status')"],
+      ['function stepPage(delta){gotoPage(', 'function stepPage(delta){if(largePages.step(delta))return;gotoPage('],
+      ["$('first').addEventListener('click',()=>gotoPage(0));","$('first').addEventListener('click',()=>largePages.first());"],
+      ['function menuRefresh(){','function menuRefresh(){if(largePages.menu())return;'],
+      ["cancelPageTurn();$('menu-backdrop').hidden=false", "cancelPageTurn();if(!largePages.complete)menuRefresh();$('menu-backdrop').hidden=false"],
+      ["window.StandardReader=Object.freeze({version:'v2',kind:mode,bookId,inspect:()=>({","window.StandardReader=Object.freeze({version:'v2',kind:mode,bookId,ensureLayoutScan:n=>largePages.ensureScan(n),inspect:()=>({layoutComplete:largePages.complete,"]
+    ];
+    let applied = false;
+    let body = tail.replace(/<script>([\s\S]*?)<\/script>/g, (tag, engine) => {
+      if (!replacements.every(([from]) => engine.indexOf(from) !== -1 && engine.indexOf(from) === engine.lastIndexOf(from))) return tag;
+      for (const [from, to] of replacements) engine = engine.replace(from, () => to);
+      applied = true;
+      return '<script>' + engine + '</script>';
+    });
+    if (!applied) return markup;
+    body = body.replace('function goToScan(n) {\n    const pages = api.pageManifest();',
+      'function goToScan(n) {\n    api.ensureLayoutScan?.(n);\n    const pages = api.pageManifest();');
+    return head + body;
+  }
+
+  root.LargeStandalone = {unpack, prepareLayout};
 })(globalThis);

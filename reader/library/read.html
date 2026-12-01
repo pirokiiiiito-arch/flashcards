@@ -1411,7 +1411,7 @@ async function loadBook(file,shouldSave=true){
     const cached=await LargeBookCache.prepare(m.bookId,m.sha256,writeImage=>
      LargeStandalone.unpack(source,m.sha256,CRC_TABLE,writeImage,i=>LargeBookImages.url(m.bookId,m.sha256,i),
       percent=>setBusy('初回の読書準備：画像を端末に保存しています（'+percent+'%）')));
-    if(!shouldSave)largeMarkup=await LargeBookImages.displayMarkup(cached.markup,m.bookId,m.sha256);
+    if(!shouldSave)largeMarkup=LargeStandalone.prepareLayout(await LargeBookImages.displayMarkup(cached.markup,m.bookId,m.sha256));
    }else{
     const hash=await crypto.subtle.digest('SHA-256',bytes);
     if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')!==m.sha256)
