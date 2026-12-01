@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="私の本棚">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>私の本棚｜Google Drive連携</title>
-<link rel="stylesheet" href="./app.css?v=bookshelf-saved-edition-20261124">
+<link rel="stylesheet" href="./app.css?v=bookshelf-edit-20261201">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <style id="browser-page-pinch-shell-v2">html,body,body *{touch-action:pan-x pan-y pinch-zoom!important}</style></head>
@@ -23,14 +23,31 @@
     <div class="hero-books" aria-hidden="true"><div class="book-graphic bg-one"><span>世界の<br>歴史</span><small>01</small></div><div class="book-graphic bg-two"><span>私の<br>蔵書</span></div><div class="book-graphic bg-three"><span>読書</span></div></div>
   </section>
   <section class="cloud-banner" aria-live="polite"><div class="cloud-icon" aria-hidden="true">☁</div><div class="cloud-message"><strong id="cloudTitle">Google Driveと未接続</strong><small id="cloudMessage">連携後は本棚が自動更新されます</small></div><button id="connectButton" class="compact-button" type="button">接続する</button></section>
-  <div class="section-top"><div><span class="eyebrow">LIBRARY · 書名順</span><h2>すべての本 <span id="bookCount">2</span></h2></div><button id="refreshButton" class="text-button" type="button">↻ 更新</button></div>
+  <div class="section-top"><div><span class="eyebrow">LIBRARY · 書名順</span><h2>すべての本 <span id="bookCount">3</span></h2></div><div class="shelf-actions"><button id="editButton" class="edit-button" type="button" aria-pressed="false" aria-controls="shelf editToolbar">編集</button><button id="refreshButton" class="text-button" type="button">↻ 更新</button></div></div>
   <label class="search-control"><span aria-hidden="true">⌕</span><input id="searchInput" type="search" placeholder="書名で検索" aria-label="書名で検索"></label>
+  <section id="editToolbar" class="edit-toolbar" aria-label="本棚を編集" hidden>
+    <p>削除する本を選んでください。複数選べます。</p>
+    <div class="edit-actions"><span id="selectionCount" role="status">0冊を選択中</span><button id="removeSelectedBooks" class="danger-button" type="button" disabled>選んだ本を削除</button></div>
+    <button id="removedBooksButton" class="text-button" type="button" hidden>削除した本</button>
+  </section>
   <div id="shelf" class="books-grid" aria-live="polite"></div>
   <div id="emptyState" class="empty-state" hidden>該当する書籍はありません。</div>
   <section class="foot-note"><h3>200冊以上を見据えた本棚</h3><p>新しい統合読書ZIPをDriveの専用フォルダに置くと、接続後に本棚へ追加されます。書籍本文・画像はGitHubには公開しません。</p><a id="folderLink" href="https://drive.google.com/drive/folders/1WPpY1os7llCyFaDa9C7Bf7vDQb0ee31j" target="_blank" rel="noopener noreferrer">Google Driveの本棚フォルダを開く</a></section>
 </main>
 <footer class="app-footer"><span>PRIVATE BOOKSHELF</span><span>端末内保存は端末ごとに管理されます</span></footer>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="deleteBooksDialog" class="shelf-dialog" aria-labelledby="deleteBooksTitle" aria-describedby="deleteBooksDescription">
+  <div class="sheet-title"><h2 id="deleteBooksTitle">本棚から削除しますか？</h2><button id="deleteBooksClose" class="close" type="button" aria-label="削除の確認を閉じる">×</button></div>
+  <ul id="deleteBooksList" class="delete-books-list"></ul>
+  <p id="deleteBooksDescription">この端末の本棚から取り除きます。Google Driveの原本、端末に保存したデータ、読書位置は保持されます。後で「編集」の「削除した本」から戻せます。</p>
+  <div class="dialog-actions"><button id="cancelRemoveBooks" class="secondary-button" type="button" autofocus>キャンセル</button><button id="confirmRemoveBooks" class="danger-button" type="button">本棚から削除</button></div>
+</dialog>
+<dialog id="removedBooksDialog" class="shelf-dialog" aria-labelledby="removedBooksTitle">
+  <div class="sheet-title"><h2 id="removedBooksTitle">削除した本</h2><button id="removedBooksClose" class="close" type="button" aria-label="削除した本を閉じる" autofocus>×</button></div>
+  <p>戻したい本を選んでください。保存済みの本は、前回の続きから読めます。</p>
+  <ul id="removedBooksList" class="removed-books-list"></ul>
+  <p id="noRemovedBooks" hidden>削除した本はありません。</p>
+</dialog>
 <div class="backdrop" id="settingsBackdrop" hidden></div>
 <section id="settingsPanel" class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
   <div class="sheet-handle"></div><div class="sheet-title"><h2 id="settingsTitle">Google Driveと接続</h2><button id="settingsClose" class="close" aria-label="設定を閉じる" type="button">×</button></div>
@@ -56,7 +73,7 @@
 <script src="../../drive-config.js"></script>
 <script src="./storage.js"></script>
 <script src="./wh1-reader-routing.js?v=wh1-library-v9-20261110"></script>
-<script src="./app.js?v=bookshelf-saved-edition-20261124"></script>
+<script src="./app.js?v=bookshelf-edit-20261201"></script>
 </body>
 </html>
 
