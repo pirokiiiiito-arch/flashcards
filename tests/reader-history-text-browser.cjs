@@ -92,10 +92,11 @@ module.exports = async function checkHistoryText(browser, referenceShell, fixtur
         try {
           await page.setContent(candidate(rows,cooperative));
           await page.waitForFunction(c=>window.StandardReader?.inspect().pages>0 && (!c||StandardReader.inspect().layoutComplete),cooperative);
+          await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
           assert.deepEqual(await page.evaluate(()=>StandardReader.pageManifest().map(p=>p.end-p.start)),cuts);
           if(testGlyphs) {
             assert.deepEqual(await page.evaluate(boxes,'#text-flow'),await golden.evaluate(boxes,'#reader-page .text-flow'));
-            assert.equal(await page.locator('#text-flow h2').evaluate(el=>getComputedStyle(el).fontSize),'22.4px');
+            assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('#text-flow h2')).fontSize),'22.4px');
             assert.equal(await page.locator('#text-flow [style*="text-orientation"]').count(),0);
           }
         } finally { await page.close(); }
@@ -105,7 +106,7 @@ module.exports = async function checkHistoryText(browser, referenceShell, fixtur
     try {
       await manual.setContent(candidate([{type:'heading',text:'章の指定',level:1}],false));
       await manual.locator('#text-flow h2').waitFor();
-      assert.equal(await manual.locator('#text-flow h2').evaluate(el=>getComputedStyle(el).fontSize),'28px');
+      assert.equal(await manual.evaluate(()=>getComputedStyle(document.querySelector('#text-flow h2')).fontSize),'28px');
     } finally { await manual.close(); }
   } finally { await host.close(); }
 };
