@@ -25,8 +25,8 @@ class GenerationCleanup(unittest.TestCase):
     @staticmethod
     def serve(route):
         name = route.request.url.rsplit('/', 1)[-1]
-        if name == 'storage.js':
-            route.fulfill(path=ROOT / 'reader/library/storage.js', content_type='application/javascript')
+        if name in ('storage.js', 'large-book-cache.js'):
+            route.fulfill(path=ROOT / 'reader/library' / name, content_type='application/javascript')
         elif name == 'shelf-registration.mjs':
             # Unique root per fixture, without production signing keys or private book data.
             route.fulfill(body="export async function ledger(){};export async function admitBlob(book,blob){return {chunkRoot:await blob.text()}}", content_type='application/javascript')

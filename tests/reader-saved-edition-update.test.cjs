@@ -37,7 +37,9 @@ test('an explicit confirmation requires a live verified ledger response',async()
 });
 test('the service worker cannot certify an old cached ledger as current',async()=>{
   let handler;const url='https://shelf.example/reader/quality/shelf-registration.json?current=1';
-  const ctx=vm.createContext({URL,self:{registration:{scope:'https://shelf.example/reader/library/'},location:{origin:'https://shelf.example'},
+  const ctx=vm.createContext({URL,importScripts:(...scripts)=>{
+    for(const script of scripts)vm.runInContext(src(script),ctx);
+  },self:{registration:{scope:'https://shelf.example/reader/library/'},location:{origin:'https://shelf.example'},
     addEventListener(name,fn){if(name==='fetch')handler=fn;}},
     fetch:async(req,options)=>{assert.equal(req.url,url);assert.equal(options.cache,'no-store');throw Error('offline');},
     caches:{open(){throw Error('unexpected stale cache read');}}});

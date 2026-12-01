@@ -12,6 +12,10 @@ const shelfFiles=[
  ['reader/library/novel-resume-layout.js','script'],['reader/library/bookmaker-warichu.js','script'],
  ['reader/library/sw.js','script'],['reader/library/shelf-registration.mjs','script'],
  ['reader/library/ocr-draft.mjs','script'],
+ ['reader/library/standalone-stream-check.js','script'],
+ ['reader/library/large-standalone.js','script'],
+ ['reader/library/large-book-cache.js','script'],
+ ['reader/library/large-book-images.js','script'],
  ['reader/quality/shelf-registration.json','json']
 ];
 function shelfTargets(root){

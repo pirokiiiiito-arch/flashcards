@@ -178,6 +178,8 @@ const LibraryDB = (() => {
   }
   async function removeBook(id) {
     checkId(id);
+    if (!globalThis.LargeBookCache) await import(new URL('./large-book-cache.js', rulesURL).href);
+    await globalThis.LargeBookCache.remove(id);
     const db=await open();
     try { return await new Promise((resolve,reject) => {
       const tx=db.transaction(['books','chunks'],'readwrite'),books=tx.objectStore('books'),old=books.get(id);

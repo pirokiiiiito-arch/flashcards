@@ -75,6 +75,10 @@ test('shelf worker fetches fresh app code and serves the correct reader offline 
   async put(url,response){writes.push(url);entries.set(url,await response.text());}
  };
  const c={URL,Request,Response,console,
+  importScripts:(...sources)=>{
+   assert.deepEqual(sources,['./large-book-cache.js','./large-book-images.js']);
+   for(const source of sources)vm.runInContext(read(folder+source.slice(2)),c);
+  },
   self:{registration:{scope},addEventListener:(name,fn)=>{handlers[name]=fn;},
    skipWaiting:async()=>{skipped++;},clients:{claim:async()=>{claimed++;}}},
   caches:{open:async name=>{assert.equal(name,shelfCache);return cache;},
@@ -89,6 +93,7 @@ test('shelf worker fetches fresh app code and serves the correct reader offline 
  assert.ok(entries.has(scope+'bookmaker-warichu.js'));
  assert.ok(entries.has(scope+'bookmaker-title-page.js'));
  assert.ok(entries.has(scope+'bookmaker-contents.css'));
+ for(const name of ['standalone-stream-check.js', 'large-standalone.js', 'large-book-cache.js', 'large-book-images.js'])assert.ok(entries.has(scope+name));
  assert.ok(entries.has(scope+'wh1-reader-routing.js?v='+revision));
  async function fetchRoute(relative,mode='navigate'){
   let response;const work=[];

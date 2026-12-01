@@ -179,11 +179,12 @@ test('unsupported metadata falls back through the bookshelf host to the existing
   const ctx = reader({atob, URL: {createObjectURL(blob) { const url='blob:eager-'+blobs.size; blobs.set(url,blob); return url; }}});
   const bytes = Buffer.from(originalsFixture(true) + ' '.repeat(32*1024*1024));
   ctx.bytes = bytes;
+  ctx.largeMarkup = null;
   ctx.m = {sha256: edition, originalImageHandling: 'blob-v1'};
   ctx.fastReader = ctx.NovelResumeLayout;
   assert.equal(ctx.fastReader.compactOriginals(bytes, edition), null);
   const eager = host.slice(host.indexOf('function compactStandaloneOriginals(bytes){'), host.indexOf('// A single WH1 document'));
-  const select = host.slice(host.indexOf('const compact=(m.originalImageHandling'), host.indexOf("if(m.template_profile==='novel'&&m.template_variant==='poetry')"));
+  const select = host.slice(host.indexOf('const compact=largeMarkup??'), host.indexOf("if(m.template_profile==='novel'&&m.template_variant==='poetry')"));
   const markup = vm.runInContext(eager + '\n' + select + '\nmarkup;', ctx);
   const items = JSON.parse(bookData(markup)).originals;
   assert.equal(blobs.size, items.length);

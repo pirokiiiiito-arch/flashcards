@@ -27,6 +27,7 @@ const STATES=new Set(['not_run','passed','failed','needs_source_review','not_app
 const NON_NA=new Set(['G1-01','G1-02','G2-05','G3-01','G4-03','G7-01','G7-02','G7-03','G7-04','G8-01','G8-02','G8-03','G8-04','G8-05','G8-07','G8-08']);
 function allowed(p){return typeof p==='string'&&/^reader\/[A-Za-z0-9_./-]+$/.test(p)&&!p.includes('..');}
 // Restore only the exact opted-in public input shell before validating the frozen legacy engine.
+const LARGE_ARCHIVE_HOST_BLOB='9aadaa79d5c3fe62bcfd9035eb8fd50646d58782';
 const CONTENTS_HOST_BLOB='aa0bb33d76bda503f216df8e81165f2753190afd';
 const TITLE_PAGE_HOST_BLOB='0f793f6d21abd6b6d6cfdfa10ac20dc46b1f071c';
 const INLINE_NOTE_HOST_BLOB='5d0a4ff0860199c254cf47f070bb5908b27dc03d';
@@ -36,7 +37,27 @@ const EDITORIAL_COUNTER_HOST_BLOB='9b635001923cc6ff140545a0d3cfba2196671721';
 const SAVED_EDITION_HOST_BLOB='9a9450d58f7427459a403d9e23c09ad047ae1723';
 const MANIFEST_ORIGINALS_HOST_BLOB='f83259c8f29cfbc7ddc8bd55c4ea912b09d1dac4';
 const COMPACT_ORIGINALS_HOST_BLOB='a83aadec3e9addb000003da07d5b988e557c18cf';
-function priorNativeInputReader(data){
+function priorNativeInputReader(data,root=ROOT){
+  if(blobSHA(data)===LARGE_ARCHIVE_HOST_BLOB){
+    // Recover the last admitted generic ZIP reader from the frozen WH1 implementation
+    // and the generic reader's original directory and member limits.
+    const oldHost=fs.readFileSync(path.join(root,'reader/wh1/all/index.html'),'utf8');
+    const beforeReadText=/class ZipBook \{[\s\S]*?(?= async readText\(path\))/;
+    const oldParser=oldHost.match(beforeReadText)[0]
+      .replace('total>950||total<100||centralSize>300000','total>20000||total<2||centralSize>10000000')
+      .replace('uncompressed>82000000','uncompressed>210000000');
+    const prior=data.toString('utf8')
+      .replace(beforeReadText,()=>oldParser)
+      .replace(/const ZIP_MEMBER_LIMIT=[\s\S]*?(?=const POSITION_KEY=)/,'')
+      .replace(/   const large=m\.originalImageHandling[\s\S]*?(?=   if\(shouldSave\)\{)/,
+        "   const [bytes,fastReader,contentsCSS]=await Promise.all([book.readBytes(m.entry),layoutModule,contentsLayout]);\n   const hash=await crypto.subtle.digest('SHA-256',bytes);\n   if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')!==m.sha256)\n    throw Error('統合確認版の本文ファイルが一致しません');\n")
+      .replace('const compact=largeMarkup??((', 'const compact=(')
+      .replace('?? compactStandaloneOriginals(bytes)) : null);','?? compactStandaloneOriginals(bytes)) : null;')
+      .replace(/ catch\(e\)\{clearBusy\(\);setHint\('保存した本を開けませんでした。[^\n]*/,
+        " catch(e){setHint('保存済みデータが見つからないか、読み込めませんでした。「このiPhone内」に保存したZIPから再読込できます。');}");
+    data=Buffer.from(prior);
+    if(blobSHA(data)!==CONTENTS_HOST_BLOB)throw Error('LARGE_ARCHIVE_HOST_REVERSE_CHECK_FAILED');
+  }
   if(blobSHA(data)===CONTENTS_HOST_BLOB){
     const prior=data.toString('utf8')
       .replace(/   const contentsLayout=[^\n]*\n[^\n]*\n   const \[bytes,fastReader,contentsCSS\]=[^\n]*;/,
@@ -618,7 +639,7 @@ function validate(root=ROOT){
   if(seen.has(p))errors.push('DUPLICATE_ROUTE '+p);seen.add(p);
   if(!paths.includes(p)){errors.push('MISSING_LEGACY '+p);continue;}
   let data=priorShelfShell(fs.readFileSync(path.join(root,p)));
-  if(p==='reader/library/read.html')data=priorNativeInputReader(data);
+  if(p==='reader/library/read.html')data=priorNativeInputReader(data,root);
   const actual=blobSHA(data),expectedHref=p==='reader/library/read.html'?'./':'../../library/';
   const uiPinned=BOOKSHELF_NAV_UI_BLOBS[p]===actual&&
     data.includes(Buffer.from('id="bookshelfNav"'))&&
@@ -742,4 +763,4 @@ if(require.main===module){
  if(r.errors&&r.errors.length)process.exitCode=1;
  else console.log('SCHEMA PASS ONLY (not OCR certification): '+r.paths+' routes, '+r.managed+' managed, '+r.legacy+' frozen legacy');
 }
-module.exports={CONTENTS_HOST_BLOB,TITLE_PAGE_HOST_BLOB,INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};
+module.exports={LARGE_ARCHIVE_HOST_BLOB,CONTENTS_HOST_BLOB,TITLE_PAGE_HOST_BLOB,INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};

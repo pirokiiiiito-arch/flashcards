@@ -1025,20 +1025,21 @@ function crc32(data){let crc=0xffffffff;for(let i=0;i<data.length;i++)crc=CRC_TA
 class ZipBook {
  constructor(blob){this.blob=blob;this.entries=new Map();}
  async index(){
-  if(this.blob.size<40||this.blob.size>850000000)throw Error('ZIPのサイズが正しくありません（上限850MB）');
-  const tailStart=Math.max(0,this.blob.size-70000),tail=new DataView(await this.blob.slice(tailStart).arrayBuffer());let end=-1;
-  for(let i=tail.byteLength-22;i>=0;i--){if(tail.getUint32(i,true)===0x06054b50){end=i;break;}}
-  if(end<0)throw Error('ZIPの終端が見つかりません');
-  const total=tail.getUint16(end+10,true),centralSize=tail.getUint32(end+12,true),centralOffset=tail.getUint32(end+16,true);
-  if(total>20000||total<2||centralSize>10000000||centralOffset===0xffffffff||centralOffset+centralSize>this.blob.size)throw Error('書籍ZIPの構成が正しくありません');
-  const dir=new DataView(await this.blob.slice(centralOffset,centralOffset+centralSize).arrayBuffer()),dec=new TextDecoder();let pos=0;
-  for(let k=0;k<total;k++){
+  const {offset,count,view:dir}=await zipDirectory(this.blob),dec=new TextDecoder();let pos=0;
+  this.directoryOffset=offset;
+  for(let k=0;k<count;k++){
    if(pos+46>dir.byteLength||dir.getUint32(pos,true)!==0x02014b50)throw Error('ZIPの目録が壊れています');
-   const flags=dir.getUint16(pos+8,true),method=dir.getUint16(pos+10,true),crc=dir.getUint32(pos+16,true),compressed=dir.getUint32(pos+20,true),uncompressed=dir.getUint32(pos+24,true),nameLen=dir.getUint16(pos+28,true),extraLen=dir.getUint16(pos+30,true),commentLen=dir.getUint16(pos+32,true),localOffset=dir.getUint32(pos+42,true);
-   if(flags&1||![0,8].includes(method)||uncompressed>210000000||localOffset===0xffffffff||pos+46+nameLen+extraLen+commentLen>dir.byteLength)throw Error('未対応の書籍ZIP形式です');
+   const flags=dir.getUint16(pos+8,true),method=dir.getUint16(pos+10,true),crc=dir.getUint32(pos+16,true);
+   const nameLen=dir.getUint16(pos+28,true),extraAt=pos+46+nameLen,extraEnd=extraAt+dir.getUint16(pos+30,true);
+   const next=extraEnd+dir.getUint16(pos+32,true);
+   if(flags&1||![0,8].includes(method)||next>dir.byteLength)throw Error('未対応の書籍ZIP形式です');
    const name=dec.decode(new Uint8Array(dir.buffer,dir.byteOffset+pos+46,nameLen));
    if(this.entries.has(name)||name.includes('..')||name.startsWith('/'))throw Error('書籍ZIP内のパスが正しくありません');
-   this.entries.set(name,{method,crc,compressed,uncompressed,localOffset});pos+=46+nameLen+extraLen+commentLen;
+   const fields=zipEntryFields(dir,pos,extraAt,extraEnd),{uncompressed,compressed,localOffset}=fields;
+   if(localOffset>offset-30||compressed>offset-localOffset-30||method===0&&compressed!==uncompressed)
+    throw Error('ZIPのデータ領域が壊れています');
+   if(name!=='reader.html'&&(uncompressed>ZIP_MEMBER_LIMIT||compressed>ZIP_MEMBER_LIMIT+1000000))throw Error('ZIP内のファイルが大きすぎます');
+   this.entries.set(name,{method,crc,...fields});pos=next;
   }
   if(!this.entries.has('manifest.json'))throw Error('統合書籍ZIPの目録がありません');
   return this;
@@ -1046,15 +1047,17 @@ class ZipBook {
  async dataSlice(path){
   const e=this.entries.get(path);if(!e)throw Error('ZIP内のファイルがありません: '+path);
   if(e.dataStart===undefined){
-   const d=new DataView(await this.blob.slice(e.localOffset,e.localOffset+30).arrayBuffer());
-   if(d.byteLength<30||d.getUint32(0,true)!==0x04034b50)throw Error('ZIPヘッダーが壊れています');
-   e.dataStart=e.localOffset+30+d.getUint16(26,true)+d.getUint16(28,true);
+   const d=await zipView(this.blob,e.localOffset,30);
+   if(d.getUint32(0,true)!==0x04034b50||d.getUint16(8,true)!==e.method||d.getUint16(6,true)&1)throw Error('ZIPヘッダーが壊れています');
+   const headerSize=30+d.getUint16(26,true)+d.getUint16(28,true);
+   if(headerSize>this.directoryOffset-e.localOffset-e.compressed)throw Error('ZIPのデータ領域が壊れています');
+   e.dataStart=e.localOffset+headerSize;
   }
-  if(e.dataStart+e.compressed>this.blob.size)throw Error('ZIPのデータ領域が壊れています');
   return {entry:e,blob:this.blob.slice(e.dataStart,e.dataStart+e.compressed)};
  }
  async readBytes(path){
   const {entry:e,blob}=await this.dataSlice(path);
+  if(e.uncompressed>ZIP_MEMBER_LIMIT||blob.size>ZIP_MEMBER_LIMIT+1000000)throw Error('ZIP内のファイルは分割して読み込む必要があります');
   let raw=new Uint8Array(await blob.arrayBuffer());
   if(e.method===8){
    let decomp=null;
@@ -1072,6 +1075,73 @@ class ZipBook {
   if(e.method!==0) return new Blob([await this.readBytes(path)],{type:/\.png$/i.test(path)?'image/png':/\.webp$/i.test(path)?'image/webp':'image/jpeg'});
   return blob.slice(0,blob.size,/\.png$/i.test(path)?'image/png':/\.webp$/i.test(path)?'image/webp':'image/jpeg');
  }
+}
+const ZIP_MEMBER_LIMIT=210000000;
+const ZIP32_SENTINEL=0xffffffff;
+function zipUint64(view,at){
+ const value=view.getUint32(at+4,true)*0x100000000+view.getUint32(at,true);
+ if(!Number.isSafeInteger(value))throw Error('ZIPの位置またはサイズが大きすぎます');
+ return value;
+}
+async function zipView(blob,at,length){
+ if(at<0||length<0||length>blob.size-at)throw Error('ZIPのデータ範囲が正しくありません');
+ return new DataView(await blob.slice(at,at+length).arrayBuffer());
+}
+async function zipDirectory(blob){
+ if(!Number.isSafeInteger(blob.size)||blob.size<22)throw Error('ZIPのサイズが正しくありません');
+ const tailStart=Math.max(0,blob.size-65557),tail=await zipView(blob,tailStart,blob.size-tailStart);
+ let end=tail.byteLength-22;
+ while(end>=0 && (tail.getUint32(end,true)!==0x06054b50 || end+22+tail.getUint16(end+20,true)!==tail.byteLength))end--;
+ if(end<0)throw Error('ZIPの終端が見つかりません');
+ if(tail.getUint16(end+4,true)!==0||tail.getUint16(end+6,true)!==0)throw Error('複数ディスク形式のZIPは読み込めません');
+ let diskEntries=tail.getUint16(end+8,true),count=tail.getUint16(end+10,true);
+ let size=tail.getUint32(end+12,true),offset=tail.getUint32(end+16,true);
+ let footer=tailStart+end;
+ const locator=footer>=20?await zipView(blob,footer-20,20):null;
+ if(locator?.getUint32(0,true)===0x07064b50){
+  if(locator.getUint32(4,true)!==0||locator.getUint32(16,true)!==1)throw Error('複数ディスク形式のZIPは読み込めません');
+  const at=zipUint64(locator,8),record=await zipView(blob,at,56);
+  if(record.getUint32(0,true)!==0x06064b50||at>footer-76||zipUint64(record,4)!==footer-20-at-12)
+   throw Error('ZIP64の終端が正しくありません');
+  if(record.getUint32(16,true)!==0||record.getUint32(20,true)!==0)throw Error('複数ディスク形式のZIPは読み込めません');
+  const actual=[zipUint64(record,24),zipUint64(record,32),zipUint64(record,40),zipUint64(record,48)];
+  if([diskEntries,count,size,offset].some((n,i)=>n!==(i<2?0xffff:ZIP32_SENTINEL)&&n!==actual[i]))
+   throw Error('ZIP64の目録情報が一致しません');
+  [diskEntries,count,size,offset]=actual;
+  footer=at;
+ }
+ if(count!==diskEntries||count<2||count>20000||size>10000000||size<count*46||size>footer-offset)
+  throw Error('書籍ZIPの構成が正しくありません');
+ return {offset,count,view:await zipView(blob,offset,size)};
+}
+function zipEntryFields(dir,pos,extraAt,extraEnd){
+ let uncompressed=dir.getUint32(pos+24,true),compressed=dir.getUint32(pos+20,true);
+ let localOffset=dir.getUint32(pos+42,true),disk=dir.getUint16(pos+34,true);
+ if([uncompressed,compressed,localOffset].includes(ZIP32_SENTINEL)||disk===0xffff){
+  let at=extraAt;
+  while(at+4<=extraEnd){
+   const tag=dir.getUint16(at,true),size=dir.getUint16(at+2,true);at+=4;
+   if(at+size>extraEnd)throw Error('ZIPの拡張情報が壊れています');
+   if(tag===1){
+    const field=new DataView(dir.buffer,dir.byteOffset+at,size);
+    let next=0;
+    function wide(){if(next+8>size)throw Error('ZIP64の項目情報が不足しています');const n=zipUint64(field,next);next+=8;return n;}
+    if(uncompressed===ZIP32_SENTINEL)uncompressed=wide();
+    if(compressed===ZIP32_SENTINEL)compressed=wide();
+    if(localOffset===ZIP32_SENTINEL)localOffset=wide();
+    if(disk===0xffff){
+     if(next+4>size)throw Error('ZIP64の項目情報が不足しています');
+     disk=field.getUint32(next,true);
+    }
+    if(disk!==0)throw Error('複数ディスク形式のZIPは読み込めません');
+    return {uncompressed,compressed,localOffset};
+   }
+   at+=size;
+  }
+  throw Error('ZIP64の項目情報が見つかりません');
+ }
+ if(disk!==0)throw Error('複数ディスク形式のZIPは読み込めません');
+ return {uncompressed,compressed,localOffset};
 }
 const POSITION_KEY='BOOK_POSITION_'+BOOK_ID;
 function savePosition(){try{localStorage.setItem(POSITION_KEY,JSON.stringify(currentState));}catch(_){}}
@@ -1329,10 +1399,23 @@ async function loadBook(file,shouldSave=true){
     ? import('./novel-resume-layout.js').then(()=>window.NovelResumeLayout).catch(()=>null) : null;
    const contentsLayout=!shouldSave&&m.originalImageHandling==='blob-v1'
     ? fetch('./bookmaker-contents.css').then(r=>r.ok?r.text():'').catch(()=>'') : '';
-   const [bytes,fastReader,contentsCSS]=await Promise.all([book.readBytes(m.entry),layoutModule,contentsLayout]);
-   const hash=await crypto.subtle.digest('SHA-256',bytes);
-   if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')!==m.sha256)
-    throw Error('統合確認版の本文ファイルが一致しません');
+   const large=m.originalImageHandling==='blob-v1' && book.entries.get(m.entry)?.uncompressed>ZIP_MEMBER_LIMIT;
+   const [bytes,fastReader,contentsCSS]=await Promise.all([large?null:book.readBytes(m.entry),layoutModule,contentsLayout]);
+   let largeMarkup;
+   if(large){
+    await Promise.all([import('./standalone-stream-check.js'),import('./large-book-cache.js'),
+     import('./large-book-images.js'),import('./large-standalone.js')]);
+    const source=await book.dataSlice(m.entry);
+    setBusy('保存した書籍の画像を確認しています…');
+    const cached=await LargeBookCache.prepare(m.bookId,m.sha256,writeImage=>
+     LargeStandalone.unpack(source,m.sha256,CRC_TABLE,writeImage,i=>LargeBookImages.url(m.bookId,m.sha256,i),
+      percent=>setBusy('初回の読書準備：画像を端末に保存しています（'+percent+'%）')));
+    if(!shouldSave)largeMarkup=await LargeBookImages.displayMarkup(cached.markup,m.bookId,m.sha256);
+   }else{
+    const hash=await crypto.subtle.digest('SHA-256',bytes);
+    if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')!==m.sha256)
+     throw Error('統合確認版の本文ファイルが一致しません');
+   }
    if(shouldSave){
     await LibraryDB.saveBlob({id:m.bookId,title:m.title||m.bookId,subtitle:m.edition||'',scans:m.range?.[1]||m.totalScans||null},file);
     location.replace('./read.html?id='+encodeURIComponent(m.bookId));
@@ -1345,8 +1428,8 @@ async function loadBook(file,shouldSave=true){
    if(inherited)writeLegacyNineEpigraph(bytes);
    else {
     // This edition has been checked with blob-backed original scans on the saved-book route.
-    const compact=(m.originalImageHandling==='blob-v1'||m.sha256==='7bec7d5ef409cc65ff30bc5b33f6618c2d1c2e42743c841966d2815f55a9f385')
-     ? (fastReader?.compactOriginals(bytes,m.sha256) ?? compactStandaloneOriginals(bytes)) : null;
+    const compact=largeMarkup??((m.originalImageHandling==='blob-v1'||m.sha256==='7bec7d5ef409cc65ff30bc5b33f6618c2d1c2e42743c841966d2815f55a9f385')
+     ? (fastReader?.compactOriginals(bytes,m.sha256) ?? compactStandaloneOriginals(bytes)) : null);
     let markup=compact??new TextDecoder('utf-8',{fatal:true}).decode(bytes);
     if(m.template_profile==='novel'&&m.template_variant==='poetry'){
      // Older poetry ZIPs aligned a word's outer ruby box to the column edge.
@@ -1755,7 +1838,7 @@ async function recoverSavedBook(){
  const replacement=window.WH1ReaderRouting?.compatibilityHref({pathname:location.pathname,id:BOOK_ID});
  if(replacement){location.replace(replacement);return;}
  try{const saved=await dbRead();if(saved?.blob){$('resume').hidden=false;await openSavedEdition(saved);}}
- catch(e){setHint('保存済みデータが見つからないか、読み込めませんでした。「このiPhone内」に保存したZIPから再読込できます。');}
+ catch(e){clearBusy();setHint('保存した本を開けませんでした。'+(e.message||String(e)));}
 }
 window.addEventListener('pageshow',recoverSavedBook);
 // Cache the application shell only. The private book stays on this iPhone, never on GitHub.
