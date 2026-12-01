@@ -15,7 +15,20 @@ function setup() {
     static createObjectURL(blob) { handles.push(blob); return 'blob:fixture-' + handles.length; }
     static revokeObjectURL(src) { revoked.push(src); }
   }
-  const env = {URL:ObjectURLs, Blob, Response, MessageChannel, setTimeout, clearTimeout,
+  class NativeElement extends EventTarget {
+    setAttribute(name,value) { this[name] = value; }
+    removeAttribute(name) { if (name === 'src') this.nativeSrc = ''; }
+  }
+  class NativeImage extends NativeElement {
+    get src() { return this.nativeSrc || ''; }
+    set src(value) { this.nativeSrc = value; }
+    async decode() { if (!this.nativeSrc) throw Error('no native source'); }
+  }
+  const windowEvents = new EventTarget();
+  const env = {HTMLImageElement:NativeImage, Event, DOMException,
+    addEventListener:windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener:windowEvents.removeEventListener.bind(windowEvents),
+    dispatchEvent:windowEvents.dispatchEvent.bind(windowEvents), URL:ObjectURLs, Blob, Response, MessageChannel, setTimeout, clearTimeout,
     location:{href:scope+'read.html?id='+id}, navigator:{serviceWorker:{}},
     LargeBookCache:{async getImage(book, version, index) {
       reads.push([book, version, index]);
@@ -31,27 +44,40 @@ function reader(api) {
       {kind:'text', text:'"src":"x-reader-image:88"'}]};
   return begin + JSON.stringify(book) + '</script><script>const literal={"src":"x-reader-image:82"}</script>';
 }
-function bookData(markup) { return JSON.parse(markup.slice(begin.length, markup.indexOf('</script>'))); }
+function bookData(markup) {
+  const offset = markup.indexOf(begin) + begin.length;
+  return JSON.parse(markup.slice(offset, markup.indexOf('</script>',offset)));
+}
 function serve(api, url, method='GET') {
   let pending = null;
   const local = api.serve({request:{url,method}, respondWith:value=>{pending=value;}},scope);
   return local ? pending : null;
 }
 
-test('without a controlling image worker, preloads, originals and figures have native Blob sources', async () => {
-  const {api, env, reads, handles} = setup();
+test('no worker and an old worker read only requested originals or crops, even across thousands of sources', async () => {
   for (const worker of [null, {postMessage(_, ports) { ports[0].postMessage({protocol:'obsolete'}); }}]) {
+    const {api, env, reads, handles} = setup();
     env.navigator.serviceWorker.controller = worker;
-    const markup = await api.displayMarkup(reader(api),id,sha), book=bookData(markup);
-    assert.match(book.originals[0].src,/^blob:/);
-    assert.equal(book.entries[1].src,book.originals[0].src);
-    assert.notEqual(book.entries[0].src,book.originals[0].src);
+    const input = reader(api).replace('"entries":[', '"extra":' + JSON.stringify(
+      Array.from({length:1267},(_, i) => ({src:api.url(id,sha,i)}))) + ',"entries":[');
+    const markup = await api.displayMarkup(input,id,sha), book=bookData(markup);
+    const bootstrap = markup.slice('<script>'.length,markup.indexOf('</script>'));
+    vm.runInContext(bootstrap, env);
+    assert.deepEqual(reads,[]);
     assert.equal(book.entries[2].text,'"src":"x-reader-image:88"');
     assert.match(markup, /const literal=\{"src":"x-reader-image:82"\}/);
-    assert.equal(await handles.at(-2).text(),'full scan');
-    assert.equal(await handles.at(-1).text(),'cropped figure');
+    const cover = new env.HTMLImageElement();
+    cover.src = book.originals[0].src;
+    await cover.decode();
+    assert.match(cover.src,/^blob:/);
+    assert.equal(await handles[0].text(),'full scan');
+    const crop = new env.HTMLImageElement();
+    crop.setAttribute('src',book.entries[0].src);
+    await crop.decode();
+    assert.notEqual(crop.src,cover.src);
+    assert.equal(await handles[1].text(),'cropped figure');
+    assert.deepEqual(reads,[[id,sha,0],[id,sha,1]]);
   }
-  assert.deepEqual(reads,[[id,sha,0],[id,sha,1],[id,sha,0],[id,sha,1]]);
 });
 
 test('a current worker serves only requested originals/crops and does not send misses to the network', async () => {
@@ -79,9 +105,57 @@ test('a current worker serves only requested originals/crops and does not send m
   assert.equal((await serve(api,src)).status,503);
 });
 
-test('if a fallback cannot read a later figure, it releases prior handles', async () => {
-  const {api, env, revoked} = setup();
-  env.LargeBookCache.getImage=async(book,version,index)=>index ? null : new Blob(['scan'],{type:'image/webp'});
-  await assert.rejects(api.displayMarkup(reader(api),id,sha),/原本画像/);
-  assert.deepEqual(revoked,['blob:fixture-1']);
+test('an obsolete local read cannot replace a newer source or resurrect a cleared image', async () => {
+  const {api, env, handles} = setup();
+  const pending = [];
+  env.LargeBookCache.getImage = () => new Promise(resolve => pending.push(resolve));
+  api.mount(id,sha);
+  const img = new env.HTMLImageElement();
+  img.src=api.url(id,sha,0);
+  const originalDecode = img.decode();
+  img.src=api.url(id,sha,1);
+  pending[1](new Blob(['second'],{type:'image/png'}));
+  await img.decode();
+  pending[0](new Blob(['first'],{type:'image/png'}));
+  await assert.rejects(originalDecode,/source changed/);
+  assert.equal(handles.length,1);
+  assert.equal(await handles[0].text(),'second');
+  img.src=api.url(id,sha,2);
+  const cleared = img.decode();
+  img.removeAttribute('src');
+  pending[2](new Blob(['third'],{type:'image/jpeg'}));
+  await assert.rejects(cleared,/source changed/);
+  assert.equal(img.src,'');
+  assert.equal(handles.length,1);
+  img.src='data:image/png;base64,AAA';
+  assert.equal(img.src,'data:image/png;base64,AAA');
+});
+
+test('an unavailable local image reports native failure without a network source', async () => {
+  const {api, env, handles} = setup();
+  env.LargeBookCache.getImage=async()=>null;
+  api.mount(id,sha);
+  const img=new env.HTMLImageElement();
+  const failed=new Promise(resolve=>img.addEventListener('error',resolve,{once:true}));
+  img.src=api.url(id,sha,0);
+  await Promise.all([failed,assert.rejects(img.decode(),/原本画像/)]);
+  assert.equal(handles.length,0);
+  assert.equal(img.src,'');
+});
+
+test('already-painted figures release older blob handles and leave no handles after navigating away', async () => {
+  const {api, env, revoked, handles} = setup();
+  api.mount(id,sha);
+  for(let i=0;i<20;i++){
+    const img=new env.HTMLImageElement();
+    img.src=api.url(id,sha,i);
+    await img.decode();
+    img.dispatchEvent(new Event('load'));
+    assert.ok(handles.length-revoked.length<=4);
+  }
+  env.dispatchEvent(new Event('pagehide'));
+  assert.equal(new Set(revoked).size,20);
+  const normal=new env.HTMLImageElement();
+  normal.src='ordinary.jpg';
+  assert.equal(normal.src,'ordinary.jpg');
 });

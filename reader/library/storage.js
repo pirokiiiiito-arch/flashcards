@@ -115,25 +115,170 @@ const LibraryDB = (() => {
       };
     });
   }
+  // A native Blob assembled from every saved chunk can terminate WebKit's
+  // content process before the ZIP parser even reads its first header.
+  const LARGE_ARCHIVE = 850 * 1024 * 1024;
+  const MATERIALIZE_LIMIT = 211000000; // Largest buffered member accepted by ZipBook.
+  const STREAM_BLOCK = 65536;
+  const missingChunk = () => new Error('保存した書籍の一部を読み込めません。本棚から書籍を開き直してください');
+  async function storedChunk(db, meta, index) {
+    const blob = await storeGet(db, 'chunks', chunkKey(meta.id, meta.generation, index));
+    if (!(blob instanceof Blob) || !blob.size || blob.size > CHUNK) throw missingChunk();
+    return blob;
+  }
+  async function chunkLayout(db, meta) {
+    if (!Number.isInteger(meta.count) || meta.count < 1 || meta.count > 100000 ||
+        !Number.isSafeInteger(meta.size) || meta.size <= 0 || meta.size > meta.count * CHUNK) throw missingChunk();
+    const count = await new Promise((resolve, reject) => {
+      const req = db.transaction('chunks').objectStore('chunks').count(generationRange(meta.id, meta.generation));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    if (count !== meta.count) throw missingChunk();
+    if (meta.chunkEnds) {
+      const ends = meta.chunkEnds;
+      if (!Array.isArray(ends) || ends.length !== count || ends[count - 1] !== meta.size ||
+          !ends.every((n, i) => Number.isSafeInteger(n) && n > (ends[i - 1] || 0) && n - (ends[i - 1] || 0) <= CHUNK)) throw missingChunk();
+      return ends;
+    }
+    // All earlier chunks must be full when the last one accounts for the
+    // entire size difference. This includes older 32 MiB-split PC archives.
+    const tail = await storedChunk(db, meta, count - 1);
+    if (tail.size === meta.size - (count - 1) * CHUNK) {
+      return Array.from({length: count}, (_, i) => Math.min(meta.size, (i + 1) * CHUNK));
+    }
+    // Older Drive downloads could flush short chunks between parts. Determine
+    // their exact ends once, reading one Blob handle at a time, never its bytes.
+    const ends = [];
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      total += (i === count - 1 ? tail : await storedChunk(db, meta, i)).size;
+      ends.push(total);
+    }
+    if (total !== meta.size) throw missingChunk();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('books', 'readwrite'), books = tx.objectStore('books'), req = books.get(meta.id);
+      req.onsuccess = () => {
+        if (req.result?.generation === meta.generation && !req.result.chunkEnds) books.put({...req.result, chunkEnds: ends}, meta.id);
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    }).catch(() => {}); // The index is optional for already admitted archives.
+    return ends;
+  }
+  async function largeArchive(db, meta) {
+    const ends = (await chunkLayout(db, meta)).slice();
+    const version = {id: meta.id, generation: meta.generation};
+    let lastIndex = -1, lastBlob;
+    function locate(position) {
+      let lo = 0, hi = ends.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (position < ends[mid]) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    }
+    async function piece(index) {
+      if (lastIndex === index) return lastBlob;
+      const connection = await open();
+      try {
+        const data = await storedChunk(connection, version, index);
+        if (data.size !== ends[index] - (ends[index - 1] || 0)) throw missingChunk();
+        lastIndex = index;
+        lastBlob = data;
+        return data;
+      } finally { connection.close(); }
+    }
+    async function* pieces(start, end) {
+      for (let index = locate(start); start < end; index++) {
+        const blob = await piece(index), base = ends[index - 1] || 0, stop = Math.min(ends[index], end);
+        yield blob.slice(start - base, stop - base);
+        start = stop;
+      }
+    }
+    function bound(value, fallback, length) {
+      if (value === undefined) return fallback;
+      const number = Math.trunc(Number(value)) || 0;
+      return number < 0 ? Math.max(0, length + number) : Math.min(length, number);
+    }
+    function view(start, end, type) {
+      const size = end - start;
+      function checkBuffered() {
+        if (size > MATERIALIZE_LIMIT) throw Error('大きな書籍データは分割して読み込んでください');
+      }
+      return Object.freeze({
+        size, type,
+        slice(from, to, mime = '') {
+          const left = bound(from, 0, size), right = bound(to, size, size);
+          return view(start + left, start + Math.max(left, right), mime);
+        },
+        async toBlob() {
+          checkBuffered();
+          const parts = [];
+          for await (const part of pieces(start, end)) parts.push(part);
+          return new Blob(parts, {type});
+        },
+        async arrayBuffer() {
+          checkBuffered();
+          let out, offset = 0;
+          for await (const part of pieces(start, end)) {
+            const bytes = await part.arrayBuffer();
+            if (bytes.byteLength === size) return bytes;
+            out ||= new Uint8Array(size);
+            out.set(new Uint8Array(bytes), offset);
+            offset += bytes.byteLength;
+          }
+          return out?.buffer || new ArrayBuffer(0);
+        },
+        stream() {
+          const iterator = pieces(start, end);
+          let pending, at = 0, stopped = false;
+          return new ReadableStream({
+            async pull(controller) {
+              if (!pending) {
+                const next = await iterator.next();
+                if (stopped) return;
+                if (next.done) { controller.close(); return; }
+                const buffer = await next.value.arrayBuffer();
+                if (stopped) return;
+                pending = new Uint8Array(buffer);
+                at = 0;
+              }
+              const next = Math.min(pending.length, at + STREAM_BLOCK);
+              controller.enqueue(pending.subarray(at, next));
+              at = next;
+              if (at === pending.length) pending = null;
+            },
+            cancel() { stopped = true; pending = null; return iterator.return(); }
+          }, {highWaterMark: 0});
+        }
+      });
+    }
+    return view(0, meta.size, 'application/zip');
+  }
   async function newWriter(book) {
     checkId(book.id);
     const db = await open();
     const original = await storeGet(db, 'books', book.id);
     const generation = `g${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     let count = 0, total = 0, active = true;
+    const chunkEnds = [];
     return {
       async write(blob) {
         if (!active) throw new Error('保存処理は終了しています');
         if (!(blob instanceof Blob) || blob.size < 1 || blob.size > CHUNK) throw new Error('チャンクのサイズが不正です');
         await storePut(db, 'chunks', chunkKey(book.id, generation, count), blob);
-        count++; total += blob.size;
+        count++; total += blob.size; chunkEnds.push(total);
       },
       async commit(expectedSize = null, validate = null) {
         if (!active) throw new Error('保存処理は終了しています');
         if (!count || (expectedSize != null && total !== expectedSize)) throw new Error('書籍の保存サイズが一致しません');
         const meta = {id:book.id, title:String(book.title||book.id), subtitle:String(book.subtitle||''), scans:Number(book.scans)||null,
           generation, count, size:total, date:Date.now(), format:'unified-zip-v1'};
-        const blob=await generationBlob(db.transaction('chunks','readonly').objectStore('chunks'),meta);
+        if (meta.size > LARGE_ARCHIVE) meta.chunkEnds = chunkEnds;
+        const blob = meta.chunkEnds ? await largeArchive(db, meta) :
+          await generationBlob(db.transaction('chunks','readonly').objectStore('chunks'),meta);
         const admission=await authorizeFile(book,blob);
         if(validate)await validate(blob);
         meta.registrationRoot=admission.chunkRoot;
@@ -203,9 +348,11 @@ const LibraryDB = (() => {
           const meta=req.result;
           if(!meta){resolve(null);return;}
           if(!Number.isInteger(meta.count)||meta.count<1||meta.count>100000){reject(new Error('書籍の保存情報が不正です'));return;}
+          if (meta.size > LARGE_ARCHIVE) { resolve({meta}); return; }
           generationBlob(tx.objectStore('chunks'),meta).then(blob=>resolve({blob,meta}),reject);
         };
       }).then(async saved=>{
+        if (saved && !saved.blob) saved.blob = await largeArchive(db, saved.meta);
         if(saved?.meta.draftBook){
           const draft=saved.meta.draftBook;
           const admitted=await (await import(draftsURL)).admitDraftEntry(draft);
@@ -220,7 +367,11 @@ const LibraryDB = (() => {
   async function saveBlob(book, blob, onProgress) {
     const writer=await newWriter(book);
     try {
-      for(let i=0;i<blob.size;i+=CHUNK){await writer.write(blob.slice(i,Math.min(i+CHUNK,blob.size))); onProgress?.(Math.min(i+CHUNK,blob.size),blob.size);}
+      for (let i = 0; i < blob.size; i += CHUNK) {
+        const end = Math.min(i + CHUNK, blob.size), part = blob.slice(i, end);
+        await writer.write(part.toBlob ? await part.toBlob() : part);
+        onProgress?.(end, blob.size);
+      }
       return await writer.commit(blob.size);
     }catch(e){await writer.abort();throw e;}
   }

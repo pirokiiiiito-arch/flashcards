@@ -253,7 +253,7 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
    fs.writeFileSync(target,original);
   }
   const worker=path.join(temp,'reader/library/sw.js');
-  fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('private-bookshelf-shell-v45-whole-book-ocr-20261201','private-bookshelf-shell-v44-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('private-bookshelf-shell-v46-whole-book-ocr-20261201','private-bookshelf-shell-v45-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });

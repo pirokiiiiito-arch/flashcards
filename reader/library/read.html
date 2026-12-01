@@ -1073,7 +1073,8 @@ class ZipBook {
  async imageBlob(path){
   const {entry:e,blob}=await this.dataSlice(path);
   if(e.method!==0) return new Blob([await this.readBytes(path)],{type:/\.png$/i.test(path)?'image/png':/\.webp$/i.test(path)?'image/webp':'image/jpeg'});
-  return blob.slice(0,blob.size,/\.png$/i.test(path)?'image/png':/\.webp$/i.test(path)?'image/webp':'image/jpeg');
+  const image=blob.slice(0,blob.size,/\.png$/i.test(path)?'image/png':/\.webp$/i.test(path)?'image/webp':'image/jpeg');
+  return image.toBlob ? image.toBlob() : image;
  }
 }
 const ZIP_MEMBER_LIMIT=210000000;
@@ -1802,7 +1803,7 @@ async function openOriginal(scan){
 function setOriginalScale(){const viewer=$('originalViewer'),img=$('originalImage');const width=viewer.clientWidth-20;img.style.width=(Math.max(200,width)*originalScale)+'px';}
 function closeOriginal(){$('originalOverlay').hidden=true;}
 $('zipInput').addEventListener('change',async()=>{if(!$('zipInput').files?.length)return;try{await loadBook(pickedArchive($('zipInput').files),true);}catch(e){console.warn(e);setHint(e.message||String(e));}finally{$('zipInput').value='';}});
-$('resume').onclick=async()=>{try{const saved=await dbRead();if(!saved?.blob)throw Error('保存された書籍がありません');await openSavedEdition(saved);}catch(e){setHint(e.message||String(e));clearBusy();}};
+$('resume').onclick=()=>openFromDevice(true);
 $('goToBookStart').addEventListener('click',goToBookStart);
 $('menuClose').onclick=closeMenu;$('menuReturn').onclick=closeMenu;$('shelfReturn').onclick=()=>{location.href='./';};
 $('partGo').onclick=()=>{const i=Number($('partChoice').value),scan=manifest.segments[i].start;closeMenu();openSegment(bookZip.wh3Flow?segmentForScan(scan):i,{scan});};
@@ -1829,6 +1830,25 @@ async function openSavedEdition(saved){
  const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='閉じる';dismiss.onclick=()=>panel.remove();
  panel.append(message,link,dismiss);document.body.append(panel);
 }
+let pendingSavedOpen=null;
+function openFromDevice(manual=false){
+ if(pendingSavedOpen)return pendingSavedOpen;
+ setBusy('端末に保存した本の目録を開いています…');
+ pendingSavedOpen=(async()=>{
+  const saved=await dbRead();
+  if(!saved?.blob){
+   clearBusy();
+   if(manual)setHint('保存された書籍がありません');
+   return;
+  }
+  $('resume').hidden=false;
+  await openSavedEdition(saved);
+ })().catch(e=>{
+  clearBusy();
+  setHint('保存した本を開けませんでした。'+(e.message||String(e)));
+ }).finally(()=>{pendingSavedOpen=null;});
+ return pendingSavedOpen;
+}
 async function recoverSavedBook(){
  if((BOOK_ID==='us-presidents-south'||BOOK_ID==='wh6')&&location.pathname.endsWith('/read.html')){
   const route=new URL('read-wh1-v9.html',location.href);
@@ -1837,8 +1857,7 @@ async function recoverSavedBook(){
  }
  const replacement=window.WH1ReaderRouting?.compatibilityHref({pathname:location.pathname,id:BOOK_ID});
  if(replacement){location.replace(replacement);return;}
- try{const saved=await dbRead();if(saved?.blob){$('resume').hidden=false;await openSavedEdition(saved);}}
- catch(e){clearBusy();setHint('保存した本を開けませんでした。'+(e.message||String(e)));}
+ await openFromDevice();
 }
 window.addEventListener('pageshow',recoverSavedBook);
 // Cache the application shell only. The private book stays on this iPhone, never on GitHub.

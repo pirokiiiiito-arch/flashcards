@@ -203,7 +203,7 @@ test('all bookshelf covers use written book titles and never fetch or display ph
   assert.match(css, /\.cover-title\{/);
   assert.doesNotMatch(index, /<script src="\.\/book-covers\.js"><\/script>/);
   assert.doesNotMatch(sw, /'\.\/book-covers\.js'/);
-  assert.match(sw, /private-bookshelf-shell-v45-whole-book-ocr-20261201/);
+  assert.match(sw, /private-bookshelf-shell-v46-whole-book-ocr-20261201/);
 });
 
 test('versioned shelf helper/app and fresh service-worker updates leave generic reader storage contracts intact', () => {
@@ -218,4 +218,22 @@ test('versioned shelf helper/app and fresh service-worker updates leave generic 
   assert.match(read, /const POSITION_KEY='BOOK_POSITION_'\+BOOK_ID/);
   assert.match(read, /LibraryDB\.findBlob\(BOOK_ID\)/);
   assert.match(read, /size:20/);
+});
+
+test('automatic recovery and a simultaneous resume share one saved-book open and allow retry',async()=>{
+  const h=readerHarness({id:'g_existing',title:'テスト'});
+  let reads=0, fail;
+  h.context.LibraryDB.findBlob=async()=>{
+    reads++;
+    return new Promise((_,reject)=>{fail=reject;});
+  };
+  const recovery=h.context.recoverSavedBook(), resume=h.context.openFromDevice(true);
+  assert.equal(reads,1);
+  fail(Error('一時エラー'));
+  await Promise.all([recovery,resume]);
+  assert.equal(h.calls.filter(([event])=>event==='hint').length,1);
+  h.context.LibraryDB.findBlob=async()=>{reads++;return null;};
+  await h.context.openFromDevice(true);
+  assert.equal(reads,2);
+  assert.deepEqual(h.calls.at(-1),['hint','保存された書籍がありません']);
 });

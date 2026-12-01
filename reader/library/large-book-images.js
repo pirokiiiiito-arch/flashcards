@@ -44,28 +44,117 @@ globalThis.LargeBookImages = (() => {
     if (start < tag.length || end < start) throw Error('書籍の画像一覧を読み込めません');
     const data = markup.slice(start, end);
     const source = /"src":"x-reader-image:(0|[1-9]\d*)"/g;
-    const indices = new Set(Array.from(data.matchAll(source), match => Number(match[1])));
-    if (!indices.size) return markup;
+    if (!source.test(data)) return markup;
+    url(bookId, sha, 0);
     const base = await workerBase();
-    const sources = new Map();
-    try {
-      for (const index of indices) {
-        url(bookId, sha, index);
-        if (base) {
-          sources.set(index, base + bookId + '/' + sha + '/' + index);
-        } else {
-          // A first visit or an older worker can still render the saved images.
-          // Create handles to the stored Blobs without decoding their bytes.
-          const blob = await LargeBookCache.getImage(bookId, sha, index);
-          if (!blob || !imageTypes.has(blob.type)) throw Error('端末に保存した原本画像を読み込めません');
-          sources.set(index, URL.createObjectURL(blob));
-        }
-      }
-      return markup.slice(0, start) + data.replace(source, (_, n) => '"src":"' + sources.get(Number(n)) + '"') + markup.slice(end);
-    } catch (error) {
-      if (!base) for (const src of sources.values()) URL.revokeObjectURL(src);
-      throw error;
+    if (base) {
+      return markup.slice(0, start) + data.replace(source, (_, n) =>
+        '"src":"' + base + bookId + '/' + sha + '/' + n + '"') + markup.slice(end);
     }
+    // Install in the book's new document, before its engine reads the src fields.
+    // Saved HTML and its image identifiers remain independent of this session.
+    const beforeTag = start - tag.length;
+    const bridge = '<script>LargeBookImages.mount(' + JSON.stringify(bookId) + ',' + JSON.stringify(sha) + ')</script>';
+    return markup.slice(0, beforeTag) + bridge + markup.slice(beforeTag);
+  }
+
+  // BookMaker preloads a detached Image, waits for load/decode, then swaps it
+  // into the page. Its originals view also changes src on a persistent <img>.
+  // Only the book's private identifiers need an asynchronous IndexedDB lookup.
+  let unmount;
+  function mount(bookId, sha) {
+    url(bookId, sha, 0);
+    unmount?.();
+    const proto = HTMLImageElement.prototype;
+    const source = Object.getOwnPropertyDescriptor(proto, 'src');
+    const decode = proto.decode, remove = proto.removeAttribute, set = proto.setAttribute;
+    const pending = new WeakMap(), live = new Set(), recent = new Set();
+    let active = true;
+
+    function release(state) {
+      state.detach?.();
+      if (live.delete(state)) URL.revokeObjectURL(state.href);
+      recent.delete(state);
+    }
+    function forget(image) {
+      const state = pending.get(image);
+      if (state) { pending.delete(image); release(state); }
+    }
+    function assign(value) {
+      const match = /^x-reader-image:(0|[1-9]\d*)$/.exec(String(value));
+      if (!match) { forget(this); source.set.call(this, value); return; }
+      const index = Number(match[1]);
+      url(bookId, sha, index);
+      const previous = pending.get(this);
+      if (previous?.index === index && !previous.failed) return;
+      forget(this);
+      // Cancel an older native request so its event cannot finish this assignment.
+      remove.call(this, 'src');
+      const image = this, state = {index};
+      pending.set(image, state);
+      state.ready = (async () => {
+        const blob = await LargeBookCache.getImage(bookId, sha, index);
+        if (!active || pending.get(image) !== state) return;
+        if (!blob || !imageTypes.has(blob.type)) throw Error('端末に保存した原本画像を読み込めません');
+        state.href = URL.createObjectURL(blob);
+        live.add(state);
+        const complete = event => {
+          state.detach();
+          if (event.type === 'error') { state.failed = true; release(state); return; }
+          // Keep current native sources usable (including decode or save-image),
+          // plus a few recent figures. Older detached preloads release their URL.
+          recent.add(state);
+          if (recent.size > 4) release(recent.values().next().value);
+        };
+        state.detach = () => {
+          image.removeEventListener('load', complete);
+          image.removeEventListener('error', complete);
+          state.detach = null;
+        };
+        image.addEventListener('load', complete);
+        image.addEventListener('error', complete);
+        source.set.call(image, state.href);
+      })();
+      state.ready.catch(() => {
+        if (!active || pending.get(image) !== state) return;
+        state.failed = true;
+        release(state);
+        image.dispatchEvent(new Event('error'));
+      });
+    }
+    Object.defineProperty(proto, 'src', {...source, set:assign});
+    if (decode) proto.decode = function () {
+      const state = pending.get(this);
+      if (!state) return decode.call(this);
+      return state.ready.then(() => {
+        if (pending.get(this) !== state) throw new DOMException('Image source changed', 'EncodingError');
+        return decode.call(this);
+      });
+    };
+    const originalSet = Object.getOwnPropertyDescriptor(proto, 'setAttribute');
+    const originalRemove = Object.getOwnPropertyDescriptor(proto, 'removeAttribute');
+    proto.setAttribute = function (name, value) {
+      if (String(name).toLowerCase() === 'src') { assign.call(this, value); return; }
+      return set.call(this, name, value);
+    };
+    proto.removeAttribute = function (name) {
+      if (String(name).toLowerCase() === 'src') forget(this);
+      return remove.call(this, name);
+    };
+    function leave(event) { if (!event.persisted) cleanup(); }
+    function cleanup() {
+      if (!active) return;
+      active = false;
+      for (const state of live) release(state);
+      Object.defineProperty(proto, 'src', source);
+      if (decode) proto.decode = decode;
+      if (originalSet) Object.defineProperty(proto, 'setAttribute', originalSet); else delete proto.setAttribute;
+      if (originalRemove) Object.defineProperty(proto, 'removeAttribute', originalRemove); else delete proto.removeAttribute;
+      globalThis.removeEventListener('pagehide', leave);
+      unmount = null;
+    }
+    globalThis.addEventListener('pagehide', leave);
+    unmount = cleanup;
   }
 
   function answer(event, scope) {
@@ -94,5 +183,5 @@ globalThis.LargeBookImages = (() => {
     return true;
   }
 
-  return {url, displayMarkup, serve, answer};
+  return {url, displayMarkup, mount, serve, answer};
 })();
