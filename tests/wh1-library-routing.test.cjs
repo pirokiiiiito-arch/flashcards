@@ -164,7 +164,7 @@ test('Nine Stories returns to the same book after connecting, then uses the comm
     requestAccessToken(){options.callback({access_token:'fixture',expires_in:3600});}
   })}}};
   const c={$,google,window:{google},document:{body:{style:{}}},savedIds:new Set(),pendingDownload:null,
-    location:{href:'shelf'},selected:null,connectForBook:null,books:[],isRefreshing:false,
+    location:{href:'shelf'},selected:null,connectForBook:null,books:[],isRefreshing:false,shelfRemovals:new Map(),
     tokenClient:null,accessToken:null,expiry:0,SCOPES:'fixture',CLIENT_KEY:'client',SHARED_CLIENT_ID:'fixture',clientIdPattern:/^fixture$/,
     localStorage:{getItem:()=>null,setItem(){}},nice:String,say(){},setCloud(){},
     PREVIEW:{id:'wh1'},UK_PREVIEW:{id:'uk-interiors'},NINE_STORIES:fixture,
@@ -203,7 +203,7 @@ test('all bookshelf covers use written book titles and never fetch or display ph
   assert.match(css, /\.cover-title\{/);
   assert.doesNotMatch(index, /<script src="\.\/book-covers\.js"><\/script>/);
   assert.doesNotMatch(sw, /'\.\/book-covers\.js'/);
-  assert.match(sw, /private-bookshelf-shell-v39-saved-edition-20261124/);
+  assert.match(sw, /private-bookshelf-shell-v40-edit-20261201/);
 });
 
 test('versioned shelf helper/app and fresh service-worker updates leave generic reader storage contracts intact', () => {

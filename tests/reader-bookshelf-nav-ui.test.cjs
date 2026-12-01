@@ -239,6 +239,25 @@ test('existing Japanese bookshelf title order uses only three exact public UI fi
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
 
+test('bookshelf editing admits one exact set of four UI assets and rejects mixed revisions',()=>{
+ const approved=gate.admittedBookshelfNavUI(root,policy);
+ const assets=['app.js','app.css','index.html','sw.js'];
+ for(const name of assets)assert.ok(approved['reader/library/'+name]);
+ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'bookshelf-edit-admission-'));
+ try{
+  fs.cpSync(path.join(root,'reader'),path.join(temp,'reader'),{recursive:true});
+  for(const name of assets){
+   const target=path.join(temp,'reader/library',name),original=fs.readFileSync(target);
+   fs.appendFileSync(target,'\n/* unreviewed synthetic change */');
+   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/BOOKSHELF_SORT_UI_BYTES_NOT_REVIEWED/,name);
+   fs.writeFileSync(target,original);
+  }
+  const worker=path.join(temp,'reader/library/sw.js');
+  fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('private-bookshelf-shell-v40-edit-20261201','private-bookshelf-shell-v39-saved-edition-20261124'));
+  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/BOOKSHELF_SORT_UI_BYTES_NOT_REVIEWED/);
+ }finally{fs.rmSync(temp,{recursive:true,force:true});}
+});
+
 test('WH2 header and unified swipe remain exclusive to recognized private WH2 source',()=>{
  const html=fs.readFileSync(path.join(root,'reader/library/read.html'),'utf8');
  assert.match(html, /wh2LayoutMode/,'menu switching keeps comparison and text views accessible');

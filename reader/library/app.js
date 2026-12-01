@@ -17,6 +17,12 @@
   const $ = id => document.getElementById(id);
   let books=[PREVIEW,UK_PREVIEW,NINE_STORIES], savedIds=new Set(), selected=null, accessToken=null, expiry=0, pendingDownload=null;
   let connectForBook=null;
+  // Each book has its own device-local removal record. Concurrent tabs cannot
+  // overwrite another book's choice. Book bytes and reading positions stay intact.
+  const REMOVED_BOOK_PREFIX='PRIVATE_BOOKSHELF_REMOVED_V1:';
+  let shelfRemovals=new Map(),shelfStorageReady=true,editingShelf=false;
+  const selectedBookIds=new Set();
+  let pendingRemovalIds=[];
   const updateParam=new URLSearchParams(location.search).get('update');
   const requestedUpdate=updateParam&&/^[a-zA-Z0-9_-]{1,90}$/.test(updateParam)?updateParam:null;
   let tokenClient=null, connected=false, isRefreshing=false;
@@ -39,6 +45,95 @@
     return titleCollator.compare(shelfSortTitle(a), shelfSortTitle(b))
       || titleCollator.compare(a.title, b.title)
       || titleCollator.compare(a.id, b.id);
+  }
+  function readShelfRemovals(){
+    const records=new Map();
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(!key?.startsWith(REMOVED_BOOK_PREFIX))continue;
+      const id=key.slice(REMOVED_BOOK_PREFIX.length);
+      if(!/^[a-zA-Z0-9_-]{1,90}$/.test(id))continue;
+      const raw=localStorage.getItem(key);if(raw===null)continue;
+      let value;try{value=JSON.parse(raw);}catch(_){value=null;}
+      // Keep a damaged removal record hidden until the user explicitly restores it.
+      const known=books.find(book=>book.id===id);
+      records.set(id,{id,title:typeof value?.title==='string'&&value.title.trim()?value.title.slice(0,140):known?.title||id,
+        sortTitle:typeof value?.sortTitle==='string'?value.sortTitle.slice(0,140):'',
+        subtitle:typeof value?.subtitle==='string'?value.subtitle.slice(0,170):'',
+        scans:Number(value?.scans)||null,totalBytes:Number(value?.totalBytes)||0,parts:[]});
+    }
+    return records;
+  }
+  function refreshShelfRemovals(){
+    try{shelfRemovals=readShelfRemovals();shelfStorageReady=true;return true;}
+    catch(_){shelfStorageReady=false;return false;}
+  }
+  function setEditingShelf(value){
+    if(pendingDownload){say('本の保存が終わってから編集してください。');return;}
+    if(value&&!refreshShelfRemovals()){say('本棚の編集情報を読み込めません。端末の保存設定を確認してください。');return;}
+    editingShelf=value;selectedBookIds.clear();renderShelf();
+  }
+  function updateEditControls(){
+    $('editButton').textContent=editingShelf?'完了':'編集';
+    $('editButton').setAttribute('aria-pressed',String(editingShelf));
+    $('editToolbar').hidden=!editingShelf;
+    $('selectionCount').textContent=`${num.format(selectedBookIds.size)}冊を選択中`;
+    $('removeSelectedBooks').disabled=!selectedBookIds.size||!shelfStorageReady||!!pendingDownload;
+    $('removedBooksButton').hidden=!shelfRemovals.size;
+    $('removedBooksButton').textContent=`削除した本（${num.format(shelfRemovals.size)}冊）`;
+  }
+  function toggleBookSelection(book){
+    if(!editingShelf||shelfRemovals.has(book.id))return;
+    if(selectedBookIds.has(book.id))selectedBookIds.delete(book.id);else selectedBookIds.add(book.id);
+    renderShelf();
+  }
+  function askRemoveSelectedBooks(){
+    if(!editingShelf||pendingDownload)return;
+    pendingRemovalIds=books.filter(book=>selectedBookIds.has(book.id)&&!shelfRemovals.has(book.id)).map(book=>book.id);
+    if(!pendingRemovalIds.length)return;
+    const list=$('deleteBooksList');list.replaceChildren();
+    for(const id of pendingRemovalIds){const item=document.createElement('li');item.textContent=books.find(book=>book.id===id).title;list.append(item);}
+    $('deleteBooksTitle').textContent=`${num.format(pendingRemovalIds.length)}冊を本棚から削除しますか？`;
+    $('deleteBooksDialog').showModal();
+  }
+  function removeSelectedBooks(){
+    if(!editingShelf||pendingDownload||!$('deleteBooksDialog').open)return;
+    if(!refreshShelfRemovals()){say('削除情報を保存できません。端末の保存設定を確認してください。');return;}
+    let removed=0,failed=0;
+    for(const id of pendingRemovalIds){
+      if(shelfRemovals.has(id)){selectedBookIds.delete(id);continue;}
+      const book=books.find(row=>row.id===id);if(!book)continue;
+      const record={id:book.id,title:book.title,sortTitle:book.sortTitle||'',subtitle:book.subtitle||'',
+        scans:book.scans||null,totalBytes:book.totalBytes||0,removedAt:Date.now()};
+      try{
+        localStorage.setItem(REMOVED_BOOK_PREFIX+id,JSON.stringify(record));
+        shelfRemovals.set(id,{...record,parts:[]});selectedBookIds.delete(id);removed++;
+        if(selected?.id===id){selected=null;closeSheet('book');}
+      }catch(_){failed++;}
+    }
+    pendingRemovalIds=[];$('deleteBooksDialog').close();renderShelf();
+    if(failed)say(removed?`${removed}冊を削除しました。${failed}冊は保存できず、本棚に残っています。`:'削除情報を保存できませんでした。本棚の内容は変更していません。');
+    else if(removed)say(`${num.format(removed)}冊を本棚から削除しました。「削除した本」から戻せます。`);
+    $('editButton').focus({preventScroll:true});
+  }
+  function renderRemovedBooks(){
+    const list=$('removedBooksList');list.replaceChildren();
+    const removed=Array.from(shelfRemovals.values()).sort(compareBookTitles);
+    for(const book of removed){
+      const item=document.createElement('li'),title=document.createElement('span'),button=document.createElement('button');
+      title.textContent=book.title;button.type='button';button.className='restore-book-button';button.textContent='本棚に戻す';
+      button.setAttribute('aria-label',`${book.title}を本棚に戻す`);button.onclick=()=>restoreShelfBook(book);
+      item.append(title,button);list.append(item);
+    }
+    $('noRemovedBooks').hidden=removed.length!==0;
+  }
+  function restoreShelfBook(book){
+    try{localStorage.removeItem(REMOVED_BOOK_PREFIX+book.id);}
+    catch(_){say('本棚に戻せませんでした。端末の保存設定を確認してください。');return;}
+    shelfRemovals.delete(book.id);
+    if(!books.some(row=>row.id===book.id))books.push({...book,parts:[]});
+    renderShelf();renderRemovedBooks();
+    say(`「${book.title}」を本棚に戻しました。`);$('removedBooksClose').focus({preventScroll:true});
   }
   const say = (message) => {const t=$('toast');t.textContent=message;t.hidden=false;clearTimeout(say.timer);say.timer=setTimeout(()=>t.hidden=true,4500);};
   const setCloud = (title,detail,live=false) => {$('cloudTitle').textContent=title;$('cloudMessage').textContent=detail;connected=live;$('connectButton').textContent=live?'接続済み':'接続する';};
@@ -74,7 +169,10 @@
   }
   function card(book,index) {
     const button=document.createElement('button');button.type='button';button.className='book-card';
-    button.setAttribute('aria-label',`${book.title}を開く`);
+    button.dataset.bookId=book.id;
+    button.setAttribute('aria-label',`${book.title}を${editingShelf?(selectedBookIds.has(book.id)?'選択解除':'選択'):'開く'}`);
+    if(editingShelf){button.setAttribute('aria-pressed',String(selectedBookIds.has(book.id)));button.classList.add('book-card-editing');}
+    if(editingShelf&&selectedBookIds.has(book.id))button.classList.add('book-card-selected');
     const wrap=document.createElement('span');wrap.className='cover-wrap';
     const cover=document.createElement('span');cover.className='cover';
     // All bookshelf covers are text-only, including downloaded and offline books.
@@ -84,16 +182,24 @@
     else if(titleLength>26)cover.classList.add('cover-title-long');
     if(book.scans){const n=document.createElement('small');n.textContent=`全${num.format(book.scans)}枚`;cover.append(n);}
     wrap.append(cover);
+    if(editingShelf){const mark=document.createElement('span');mark.className='book-select-mark';mark.setAttribute('aria-hidden','true');mark.textContent=selectedBookIds.has(book.id)?'✓':'';wrap.append(mark);}
     if(savedIds.has(book.id)){const s=document.createElement('span');s.className='cover-state';s.textContent='端末に保存済み';wrap.append(s);}
     const info=document.createElement('span');const title=document.createElement('span');title.className='book-name';title.textContent=book.title;
     const sub=document.createElement('span');sub.className='book-sub';sub.textContent=book.subtitle||((book.totalBytes)?nice(book.totalBytes):'統合読書版');info.append(title,sub);
-    button.append(wrap,info);button.onclick=()=>showBook(book);
+    button.append(wrap,info);button.onclick=()=>editingShelf?toggleBookSelection(book):showBook(book);
     return button;
   }
-  function renderShelf(){const q=$('searchInput').value.trim().toLowerCase();const target=$('shelf');target.replaceChildren();
-    const matching=books.filter(b=>b.title.toLowerCase().includes(q)).sort(compareBookTitles);
+  function renderShelf(){const q=$('searchInput').value.trim().toLowerCase();const target=$('shelf');
+    const focusedId=document.activeElement?.classList?.contains('book-card')?document.activeElement.dataset.bookId:null;
+    target.replaceChildren();
+    const visible=books.filter(b=>!shelfRemovals.has(b.id));
+    for(const id of selectedBookIds)if(!visible.some(book=>book.id===id))selectedBookIds.delete(id);
+    const matching=visible.filter(b=>b.title.toLowerCase().includes(q)).sort(compareBookTitles);
     matching.forEach((b,i)=>target.append(card(b,i)));
-    $('bookCount').textContent=String(books.length);$('emptyState').hidden=matching.length!==0;
+    $('bookCount').textContent=String(visible.length);$('emptyState').hidden=matching.length!==0;
+    $('emptyState').textContent=q?'該当する書籍はありません。':shelfRemovals.size?'本棚に本がありません。「編集」の「削除した本」から戻せます。':'本棚に本がありません。Google Driveに接続すると本を表示できます。';
+    updateEditControls();
+    if(focusedId)Array.from(target.children).find(node=>node.dataset.bookId===focusedId)?.focus({preventScroll:true});
   }
   async function hasNewEdition(book){
     if(!book||!savedIds.has(book.id))return false;
@@ -105,7 +211,7 @@
     }
     return await LibraryDB.savedEditionState?.(meta)==='changed';
   }
-  async function showBook(book){selected=book; $('detailTitle').textContent=book.title;
+  async function showBook(book){if(shelfRemovals.has(book.id))return;selected=book; $('detailTitle').textContent=book.title;
     const proof=book.sourceProof;
     const total=proof?.batches.reduce((sum,[start,end])=>sum+end-start+1,0);
     const regions=proof?.scopeBatches.reduce((sum,batch)=>sum+batch.matchedRegions,0);
@@ -273,7 +379,7 @@
         const refreshed=books.find(row=>row.id===selected.id);
         if(refreshed)await showBook(refreshed);
       }
-      setCloud('Google Driveに接続済み',`${books.length}冊の書籍を同期しました`,true);
+      setCloud('Google Driveに接続済み',`${$('bookCount').textContent}冊の書籍を同期しました`,true);
       return true;
     }catch(e){setCloud('同期できませんでした',e.message||'再接続をお試しください');say('同期エラー: '+(e.message||String(e)));}
     finally{isRefreshing=false;$('refreshButton').disabled=false;}
@@ -336,6 +442,16 @@
   $('settingsClose').onclick=closeSettings;$('settingsBackdrop').onclick=closeSettings;
   $('saveClientId').onclick=googleSignIn;
   $('refreshButton').onclick=()=>tokenValid()?refreshCloud():openSettings();
+  $('editButton').onclick=()=>setEditingShelf(!editingShelf);
+  $('removeSelectedBooks').onclick=askRemoveSelectedBooks;
+  $('confirmRemoveBooks').onclick=removeSelectedBooks;
+  $('cancelRemoveBooks').onclick=$('deleteBooksClose').onclick=()=>$('deleteBooksDialog').close();
+  $('deleteBooksDialog').addEventListener('close',()=>{pendingRemovalIds=[];});
+  $('removedBooksButton').onclick=()=>{
+    if(!refreshShelfRemovals()){say('削除した本の情報を読み込めませんでした。');return;}
+    renderRemovedBooks();$('removedBooksDialog').showModal();
+  };
+  $('removedBooksClose').onclick=()=>$('removedBooksDialog').close();
   $('searchInput').addEventListener('input',renderShelf);
   $('bookClose').onclick=()=>{if(pendingDownload){say('保存を中止してから閉じてください');return;}closeSheet('book');};
   $('bookBackdrop').onclick=()=>{if(!pendingDownload)closeSheet('book');};
@@ -343,15 +459,24 @@
   $('readSavedBook').onclick=()=>{if(selected&&!pendingDownload&&savedIds.has(selected.id))location.href=readerHref(selected);};
   $('cancelDownload').onclick=()=>pendingDownload?.abort();
   $('removeBook').onclick=deleteLocal;
-  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!pendingDownload){closeSettings();closeSheet('book');}});
+  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!pendingDownload&&!$('deleteBooksDialog').open&&!$('removedBooksDialog').open){closeSettings();closeSheet('book');if(editingShelf)setEditingShelf(false);}});
+  window.addEventListener('storage',e=>{
+    if(e.key!==null&&!e.key?.startsWith(REMOVED_BOOK_PREFIX))return;
+    if(!refreshShelfRemovals()){say('別の画面で変更した本棚を読み込めませんでした。');return;}
+    if($('deleteBooksDialog').open){$('deleteBooksDialog').close();say('別の画面で本棚が変更されました。削除する本を確認してください。');}
+    if(selected&&shelfRemovals.has(selected.id)&&!pendingDownload){selected=null;closeSheet('book');}
+    renderShelf();if($('removedBooksDialog').open)renderRemovedBooks();
+  });
+  window.addEventListener('pageshow',()=>{refreshShelfRemovals();renderShelf();});
   async function openRequestedUpdate(){
     await refreshSaved();
     if(!requestedUpdate)return;
+    if(shelfRemovals.has(requestedUpdate)){say('この本は本棚から削除されています。「編集」の「削除した本」から戻せます。');return;}
     const book=books.find(row=>row.id===requestedUpdate);
     if(book){await showBook(book);return;}
     connectForBook=requestedUpdate;openSettings();
   }
-  renderShelf();openRequestedUpdate().catch(()=>{});registerSW();
+  refreshShelfRemovals();renderShelf();openRequestedUpdate().catch(()=>{});registerSW();
   if(localStorage.getItem(CLIENT_KEY)||SHARED_CLIENT_ID)setCloud('フラッシュカードのGoogle設定を利用','「接続する」で書籍フォルダの読み取り権限を許可してください');
   if(!navigator.onLine)setCloud('オフライン','端末に保存済みの本は読めます');
 })();

@@ -24,3 +24,35 @@
 .book-card .book-name{font-size:15px;line-height:1.5;letter-spacing:.005em;overflow-wrap:anywhere}
 .book-card .book-sub{font-size:12px}
 @media(max-width:365px){.cover-wrap{height:auto;aspect-ratio:0.70;max-width:210px}}
+
+/* Device-local bookshelf editing. The existing text covers remain readable. */
+.shelf-actions{display:flex;align-items:center;gap:12px;flex:none}
+.shelf-actions .text-button{min-height:44px;font-size:14px}
+.edit-button{min-height:44px;min-width:60px;padding:8px 14px;border:1px solid #bccbbd;border-radius:9px;background:var(--card);color:var(--olive-dark);font-size:14px;font-weight:700}
+.edit-button[aria-pressed="true"]{background:var(--olive-dark);border-color:var(--olive-dark);color:white}
+.edit-toolbar{margin:-6px 0 22px;padding:16px;background:#edf2ea;border:1px solid #cedacb;border-radius:12px}
+.edit-toolbar p{margin:0 0 12px;font-size:14px;line-height:1.7}
+.edit-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#selectionCount{font-size:14px;font-weight:700}
+.edit-toolbar .text-button{margin-top:8px;min-height:44px;font-size:14px;text-decoration:underline;text-underline-offset:3px}
+.danger-button{min-height:44px;padding:10px 15px;border:1px solid #a33b36;border-radius:9px;background:#a33b36;color:#fff;font-size:14px;font-weight:700}
+.danger-button:disabled{cursor:default;opacity:.45}
+.book-card-editing .cover-wrap{border-radius:5px 11px 11px 5px;outline:2px solid transparent;outline-offset:4px}
+.book-card-selected .cover-wrap{outline-color:var(--olive-dark)}
+.book-select-mark{position:absolute;top:10px;left:10px;display:grid;place-items:center;width:30px;height:30px;border:2px solid #718877;border-radius:50%;background:#fffefa;color:var(--olive-dark);font-size:20px;font-weight:700;box-shadow:0 2px 5px #0002}
+.book-card-selected .book-select-mark{background:var(--olive-dark);border-color:#fffefa;color:white}
+.shelf-dialog{width:calc(100% - 32px);max-width:540px;max-height:calc(100dvh - 48px);padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--ink);box-shadow:0 18px 65px #14282030;overflow:auto;overscroll-behavior:contain}
+.shelf-dialog::backdrop{background:#14282085}
+.shelf-dialog .sheet-title{align-items:flex-start}
+.shelf-dialog h2{font-size:20px;line-height:1.5}
+.shelf-dialog .close{flex:none;min-width:44px;min-height:44px}
+.shelf-dialog p{font-size:14px;line-height:1.8;color:#52665a}
+.delete-books-list{padding-left:22px;font-size:16px;line-height:1.7;max-height:32dvh;overflow:auto;overflow-wrap:anywhere}
+.delete-books-list li+li{margin-top:6px}
+.dialog-actions{display:flex;gap:10px;margin-top:20px}
+.dialog-actions button{flex:1;min-width:0;min-height:48px;margin:0}
+.removed-books-list{list-style:none;padding:0;margin:20px 0 0}
+.removed-books-list li{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:14px 0;border-top:1px solid var(--line)}
+.removed-books-list li>span{font-size:16px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
+.restore-book-button{flex:none;min-height:44px;border:1px solid #bccbbd;border-radius:9px;background:white;color:var(--olive-dark);padding:10px;font-size:14px;font-weight:700}
+@media(max-width:365px){.section-top{gap:6px}.section-top h2{font-size:20px}.shelf-actions{gap:7px}.edit-button{min-width:54px;padding:8px 10px}.shelf-dialog{padding:18px}.dialog-actions{flex-direction:column}.removed-books-list li{align-items:flex-start;flex-direction:column;gap:8px}}
