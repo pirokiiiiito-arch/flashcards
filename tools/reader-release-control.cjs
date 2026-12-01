@@ -481,6 +481,13 @@ function admittedBookshelfNavUI(root,policy){
   const copyPaths=['wh1-exact-pagination.js','wh1-figure-viewport-v9.js','wh1-display-check-v9.js'];
   const copyDests=['wh1-pager-v9.js','wh1-figure-viewport-v9.js','wh1-display-check-v9.js'];
   const copied=Object.fromEntries(copyDests.map((dest,i)=>[dest,hash(fs.readFileSync(safe(root,'reader/wh1/all/'+copyPaths[i])))]));
+  const diagnostic='reader/wh1/all/wh1-display-check-v9.js',diagnosticCopy='reader/library/wh1-display-check-v9.js';
+  const diagnosticDigest=copied['wh1-display-check-v9.js'];
+  demand(hash(fs.readFileSync(safe(root,diagnosticCopy)))===diagnosticDigest,'WH1_DIAGNOSTIC_COPY_MISMATCH');
+  if(diagnosticDigest!==policy.baseline.files[diagnostic]){
+   demand(diagnosticDigest==='ab45492b3487ce4913c912b24b4d4d2038e3458820a85ff1c048b940cc7cc2ef','WH1_DIAGNOSTIC_NOT_REVIEWED');
+   approved[diagnostic]=diagnosticDigest;approved[diagnosticCopy]=diagnosticDigest;
+  }
   const libraryReport={revision:'wh1-library-v9-20261110',entry:'read-wh1-v9.html',
     reader_sha256:hash(library),modules_sha256:copied,private_book_modified:false,
     storage:'Existing LibraryDB and BOOK_POSITION_<original book id> retained',

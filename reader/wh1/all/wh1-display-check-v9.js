@@ -52,6 +52,8 @@
     const style = node('style', 'wh1-display-check-style');
     style.textContent = '#wh1-display-check-button{position:fixed;z-index:23;right:7px;top:calc(3px + env(safe-area-inset-top,0px));border:1px solid #a9bcb5;border-radius:6px;background:#fff;color:#24423d;padding:3px 6px;font:10.5px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;cursor:pointer}' +
       '#wh1-display-check-panel{position:fixed;z-index:26;top:calc(34px + env(safe-area-inset-top,0px));right:8px;width:min(390px,calc(100% - 16px));max-height:calc(100dvh - 54px);overflow:auto;box-sizing:border-box;border:1px solid #bac9c1;border-radius:10px;padding:14px;background:#fff;color:#233b36;box-shadow:0 5px 24px #0002;font:13px/1.6 -apple-system,BlinkMacSystemFont,sans-serif}' +
+      '#bookshelfNav #wh1-display-check-button{position:static;margin-left:auto;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;font:10.5px/1.3 -apple-system,BlinkMacSystemFont,sans-serif}' +
+      '#bookshelfNav #wh1-display-check-panel{position:absolute;top:calc(100% + 4px);max-height:calc(100dvh - 100% - 12px)}' +
       '#wh1-display-check-panel[hidden]{display:none!important}#wh1-display-check-panel h2{font-size:15px;margin:0 0 10px}#wh1-display-check-panel dl{margin:0}#wh1-display-check-panel dt{font-weight:650;margin-top:9px}#wh1-display-check-panel dd{margin:0;overflow-wrap:anywhere}#wh1-display-check-panel p{font:inherit;color:inherit;margin:12px 0}#wh1-display-check-close{float:right;border:1px solid #bac9c1;border-radius:5px;padding:3px 8px;background:white;color:inherit;font:inherit}';
     document.head.append(style);
     ui.button = node('button', 'wh1-display-check-button');
@@ -78,7 +80,11 @@
     const toggle = open => {ui.panel.hidden = !open; ui.button.setAttribute('aria-expanded', String(open));};
     ui.button.addEventListener('click', () => toggle(ui.panel.hidden));
     close.addEventListener('click', () => {toggle(false); ui.button.focus();});
-    document.body.append(ui.button, ui.panel);
+    // The full-width shelf toolbar owns its top row. Dock the check beside
+    // its controls and anchor the panel below the toolbar's actual height.
+    const bookStart = document.getElementById('goToBookStart');
+    if (bookStart) bookStart.before(ui.button, ui.panel);
+    else document.body.append(ui.button, ui.panel);
     render();
     // The dedicated HTML supplies a static marker for script-load failures.
     // Hide it only after this module has created and populated the real UI.
