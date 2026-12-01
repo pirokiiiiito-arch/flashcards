@@ -93,6 +93,7 @@ test('shelf worker fetches fresh app code and serves the correct reader offline 
  assert.ok(entries.has(scope+'bookmaker-warichu.js'));
  assert.ok(entries.has(scope+'bookmaker-title-page.js'));
  assert.ok(entries.has(scope+'bookmaker-contents.css'));
+ assert.ok(entries.has(scope+'bookmaker-figures.js'));
  for(const name of ['standalone-stream-check.js', 'large-standalone.js', 'large-book-cache.js', 'large-book-images.js'])assert.ok(entries.has(scope+name));
  assert.ok(entries.has(scope+'wh1-reader-routing.js?v='+revision));
  async function fetchRoute(relative,mode='navigate'){

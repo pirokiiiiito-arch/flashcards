@@ -12,6 +12,7 @@ const shelfFiles=[
  ['reader/library/novel-resume-layout.js','script'],['reader/library/bookmaker-warichu.js','script'],
  ['reader/library/sw.js','script'],['reader/library/shelf-registration.mjs','script'],
  ['reader/library/ocr-draft.mjs','script'],
+ ['reader/library/bookmaker-figures.js','script'],
  ['reader/library/standalone-stream-check.js','script'],
  ['reader/library/large-standalone.js','script'],
  ['reader/library/large-book-cache.js','script'],
