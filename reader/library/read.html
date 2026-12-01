@@ -1327,7 +1327,9 @@ async function loadBook(file,shouldSave=true){
    if(shouldSave || (!inherited && !LibraryDB.isRegisteredRead(m.bookId,file)))await LibraryDB.authorizeFile({id:m.bookId},file);
    const layoutModule=!shouldSave&&m.bookId==='killer-in-the-rain'
     ? import('./novel-resume-layout.js').then(()=>window.NovelResumeLayout).catch(()=>null) : null;
-   const [bytes,fastReader]=await Promise.all([book.readBytes(m.entry),layoutModule]);
+   const contentsLayout=!shouldSave&&m.originalImageHandling==='blob-v1'
+    ? fetch('./bookmaker-contents.css').then(r=>r.ok?r.text():'').catch(()=>'') : '';
+   const [bytes,fastReader,contentsCSS]=await Promise.all([book.readBytes(m.entry),layoutModule,contentsLayout]);
    const hash=await crypto.subtle.digest('SHA-256',bytes);
    if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')!==m.sha256)
     throw Error('統合確認版の本文ファイルが一致しません');
@@ -1359,6 +1361,9 @@ async function loadBook(file,shouldSave=true){
     if(m.template_profile==='novel' && m.originalImageHandling==='blob-v1' && !m.template_variant){
      markup=window.BookmakerWarichu?.apply(markup) ?? markup;
      markup=window.BookmakerTitlePage?.apply(markup) ?? markup;
+    }
+    if(contentsCSS && markup.includes('function paintContents(') && !markup.includes('id="bookmaker-contents-layout"')){
+     markup=markup.replace('</head>',()=>'<style id="bookmaker-contents-layout">'+contentsCSS+'</style></head>');
     }
     document.write(fastReader ? fastReader.prepare(markup,m.sha256) : markup);
    }

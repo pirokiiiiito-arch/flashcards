@@ -8,7 +8,7 @@ const ORIGIN='https://pirokiiiiito-arch.github.io';
 const shelfFiles=[
  ['reader/library/index.html','html'],['reader/library/read.html','html'],
  ['reader/library/app.js','script'],['reader/library/storage.js','script'],
- ['reader/library/bookmaker-title-page.js','script'],
+ ['reader/library/bookmaker-contents.css','style'],['reader/library/bookmaker-title-page.js','script'],
  ['reader/library/novel-resume-layout.js','script'],['reader/library/bookmaker-warichu.js','script'],
  ['reader/library/sw.js','script'],['reader/library/shelf-registration.mjs','script'],
  ['reader/library/ocr-draft.mjs','script'],
@@ -62,6 +62,7 @@ async function verifyOne(target,fetcher=fetch,{attempts=4,wait=ms=>new Promise(r
     const type=response.headers.get('content-type')||'';
     const size=Number(response.headers.get('content-length')||0);
     const expectedType=target.kind==='script' ? /^(application|text)\/(x-)?(java|ecma)script\b/i :
+     target.kind==='style' ? /^text\/css(?:\s*;|\s*$)/i :
      target.kind==='json' ? /^application\/json\b/i : /^text\/html\b/i;
     if(!expectedType.test(type))error=target.kind ? 'UNEXPECTED_SHELF_CONTENT_TYPE' : 'NOT_HTML_RESPONSE';
     else if(size>1024*1024)error='UNEXPECTED_PUBLIC_ENTRY_SIZE';

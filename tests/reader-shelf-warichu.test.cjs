@@ -21,7 +21,8 @@ const units = s => [...graphemes.segment(s)].map(it => it.segment);
 const row = (order, type, text, scan = 1) => ({kind:'text', id:'test-' + order, order, type, text, scan});
 
 function node() {
-  return {children:[], append(child) { this.children.push(child); }};
+  return {children:[], style:{setProperty(name, value) { this[name] = value; }},
+    append(child) { this.children.push(child); }};
 }
 function open(book) {
   const document = {createElement:node, head:{appendChild:child => child}};
@@ -69,6 +70,7 @@ test('paired notes and adjacent body form one stream while standalone notes reta
   const [opening, note, following] = root.children;
   assert.equal(opening.text, '（');
   assert.equal(note.className, 'book-warichu');
+  assert.equal(note.style['--warichu-units'], 2);
   assert.deepEqual(note.children.map(r => [r.className, r.text]), [['warichu-lane','訳注'],['warichu-lane','か\u3099字']]);
   const ruby = note.children[1].ruby[0];
   assert.deepEqual([ruby.start,ruby.end,ruby.reading], [1,2,'じ']);
@@ -92,4 +94,16 @@ test('only a compatible BookMaker template is patched and the operation is idemp
   for (const other of [pager, layout, markup.replace("version:'novel-v1'", "version:'other'")]) {
     assert.equal(apply(other), other);
   }
+});
+
+test('previously embedded two-lane notes acquire responsive sizing once', () => {
+  const modern = apply(markup);
+  const legacy = modern.replace(/\s*note\.style\.setProperty\('--warichu-units'[^;]+;/, '')
+    .replace(/@supports \(font-size:1cqi\)[^"]*/, '');
+  assert.ok(!legacy.includes('--warichu-units'));
+  const upgraded = apply(legacy);
+  assert.match(upgraded, /note\.style\.setProperty\('--warichu-units'/);
+  assert.match(upgraded, /100cqi/);
+  assert.equal(upgraded.split('const bookWarichu = ').length, 2);
+  assert.equal(apply(upgraded), upgraded);
 });

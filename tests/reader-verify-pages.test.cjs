@@ -44,6 +44,18 @@ test('HTTP 200 is insufficient without exact served-byte SHA',async()=>{
  const missing=await verifyOne(target,makeFetch('missing',404),{attempts:1,wait:async()=>{}});
  assert.equal(missing.status,'blocked');assert.equal(missing.error,'HTTP_404');
 });
+test('the bookshelf stylesheet must be served as CSS with its reviewed bytes',async()=>{
+ const css='.row{column-gap:1em}',url='https://example.test/reader/library/bookmaker-contents.css';
+ const target={url,kind:'style',expectedSha256:v.hash(css)};
+ for(const [type,bytes,expected] of [
+  ['text/css; charset=utf-8',css,'verified'], ['text/html',css,'UNEXPECTED_SHELF_CONTENT_TYPE'],
+  ['text/css-other',css,'UNEXPECTED_SHELF_CONTENT_TYPE'], ['text/css','changed','PUBLISHED_BYTES_DIFFER_FROM_ADMITTED_FILE']
+ ]){
+  const received=response(bytes,url);received.headers.set('content-type',type);
+  const result=await verifyOne(target,async()=>received,{attempts:1});
+  assert.equal(result.error||result.status,expected);
+ }
+});
 test('transient publishing cache mismatch is retried, but only final exact bytes pass',async()=>{
  const body='<html>current</html>',target={bookId:'cache',entry:'reader/preview/cache/index.html',
  url:'https://pirokiiiiito-arch.github.io/flashcards/reader/preview/cache/index.html',

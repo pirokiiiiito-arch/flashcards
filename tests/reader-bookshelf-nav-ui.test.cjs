@@ -253,7 +253,7 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
    fs.writeFileSync(target,original);
   }
   const worker=path.join(temp,'reader/library/sw.js');
-  fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('private-bookshelf-shell-v43-whole-book-ocr-20261201','private-bookshelf-shell-v42-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('private-bookshelf-shell-v44-whole-book-ocr-20261201','private-bookshelf-shell-v43-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
@@ -744,6 +744,7 @@ test('only the reviewed caption-ruby host and signed proofreading shelf assets a
   ['novel-resume-layout.js',/NOVEL_RESUME_SCRIPT_NOT_REVIEWED/],
   ['bookmaker-warichu.js',/REGISTRATION_FILE_CHANGED/],
   ['bookmaker-title-page.js',/REGISTRATION_FILE_CHANGED/],
+  ['bookmaker-contents.css',/REGISTRATION_FILE_CHANGED/],
   ['wh1-caption-ruby.js',/REGISTRATION_FILE_CHANGED/],
   ['storage.js',/REGISTRATION_FILE_CHANGED/],
   ['ocr-draft.mjs',/REGISTRATION_FILE_CHANGED/],

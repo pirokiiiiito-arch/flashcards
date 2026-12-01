@@ -1,0 +1,41 @@
+/* One printed contents entry occupies one vertical column in the visible and measuring sheets. */
+.text-flow .paragraph.book-paragraph.printed-contents {
+  display: flex !important;
+  flex-direction: row;
+  align-items: center;
+  writing-mode: vertical-rl;
+  inline-size: 100%;
+  min-block-size: 1.75em;
+  block-size: auto;
+  box-sizing: border-box;
+  text-indent: 0;
+}
+
+.text-flow .paragraph.book-paragraph.printed-contents::before {
+  content: none !important;
+}
+
+.printed-contents.book-paragraph > .printed-label {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: none;
+  line-height: 1.22;
+  padding-block: .16em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.printed-contents.book-paragraph > .printed-leader {
+  flex: 1 0 .25em;
+  block-size: 0;
+  align-self: center;
+  border-block-start: 1px dotted currentColor;
+}
+
+.printed-contents.book-paragraph > .printed-number {
+  flex: none;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  white-space: nowrap;
+  line-height: 1;
+}

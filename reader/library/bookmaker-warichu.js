@@ -216,6 +216,7 @@
         append(el, at, r.start);
         const note = document.createElement('span');
         note.className = 'book-warichu';
+        note.style.setProperty('--warichu-units', Math.max(1, r.middle - r.start, r.end - r.middle));
         append(note, r.start, r.middle, 'warichu-lane');
         append(note, r.middle, r.end, 'warichu-lane');
         el.append(note);
@@ -231,12 +232,30 @@
     align-items:flex-start;vertical-align:baseline;font-size:.54em;line-height:1;letter-spacing:0;
     text-indent:0;white-space:nowrap}.text-flow .warichu-lane{display:block;white-space:pre}`;
 
+  // The measuring flow has the same vertical inline size as the visible flow.
+  // Reserve room for the brackets, and use the regular note size whenever it fits.
+  const responsive = '@supports (font-size:1cqi){.text-flow{container-type:inline-size}' +
+    '.text-flow .book-warichu{font-size:min(.54em,calc((100cqi - 2.5 * var(--size)) / var(--warichu-units,1)))}}';
+  function styleScript(value) {
+    return "document.head.appendChild(document.createElement('style')).textContent=" + JSON.stringify(value) + ";\n";
+  }
+
   function apply(markup) {
     // Work on the scripts following the private book JSON (which can exceed 60 MB).
     const start = markup.lastIndexOf('window.BookLayout = (() => {');
     if (start < 0) return markup;
     let tail = markup.slice(start);
-    if (markup.lastIndexOf('const bookWarichu = ', start) >= 0 || !tail.includes("version:'novel-v1'")) return markup;
+    if (!tail.includes("version:'novel-v1'")) return markup;
+    const embedded = markup.lastIndexOf('const bookWarichu = ', start);
+    if (embedded >= 0) {
+      // Older PC exports already contain the two-lane renderer.
+      const existing = markup.slice(embedded, start);
+      const mark = "note.className = 'book-warichu';";
+      if (existing.includes('--warichu-units') || !existing.includes(mark)) return markup;
+      const sized = existing.replace(mark, mark +
+        "\n        note.style.setProperty('--warichu-units', Math.max(1, r.middle - r.start, r.end - r.middle));");
+      return markup.slice(0, embedded) + sized + styleScript(responsive) + tail;
+    }
     const hooks = [
       ['.sort((a,b)=>a.order-b.order)', '.sort((a,b)=>bookWarichu.order(a)-bookWarichu.order(b))'],
       ['    if (row.printedContents || row.printedContentsText) {',
@@ -253,8 +272,7 @@
     const init = 'const bookWarichu = (' + prepareWarichu + ')(window.READER_BOOK,' +
       verifiedNotePlans + ',' + contiguousPlans + ');\n';
     // Place the shared state in the outer script scope for both BookLayout and the pager.
-    return markup.slice(0, start) + init +
-      "document.head.appendChild(document.createElement('style')).textContent=" + JSON.stringify(css) + ";\n" + tail;
+    return markup.slice(0, start) + init + styleScript(css + responsive) + tail;
   }
 
   const api = {apply};
