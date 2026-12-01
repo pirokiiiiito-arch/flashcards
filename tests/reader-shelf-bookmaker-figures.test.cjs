@@ -4,48 +4,62 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {apply} = require('../reader/library/bookmaker-figures.js');
 const edition = 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2';
-const layout = `window.BookLayout = (() => {
-  function caption(el, figure, start, text, write) { el.ordinary = text; }
-  return {caption};
+const eager = `window.BookLayout = (() => {
+  const figures = window.READER_BOOK.entries.filter(row => row.kind==='image').map(row => ({...row, units:[...row.caption]}));
+  function paginateOneFigure(i,start){
+    const f=figures[i];
+    if(!f.units.length)return [{kind:'image',figure:i,caption:'',start,end:start+1,subpage:1,scan:f.scan}];
+    return [{kind:'image',figure:i,caption:f.caption,start,end:start+f.units.length,subpage:1,scan:f.scan}];
+  }
+  return {paginateOneFigure,figures};
 })();`;
+const cooperative = eager + `
+const largePages=true;
+const figures=window.BookLayout.figures;
+window.groupSpan = item => Math.max(1, figures[item.figure].units.length);`;
 
-function fixture() {
+function fixture(markup) {
+  const labels = ['01 水辺', '05 橋', '02 丘𠮷', 'み\u3099ち', '06 木'];
   const entries = [
-    {kind:'text',type:'heading',scan:16,text:'地図'},
-    {kind:'text',type:'body',scan:16,text:'川𠮷'},
-    {kind:'text',type:'body',scan:16,text:'み\u3099ち'},
+    {kind:'text',type:'heading',scan:16,text:'公園'},
+    ...labels.map((text,order)=>({kind:'text',type:'body',scan:16,order,text})),
     {kind:'image',id:'map',scan:16,src:'crop',caption:'',sourceScans:[16]},
     {kind:'image',id:'tower',scan:17,src:'tower',caption:'既存の図説',sourceScans:[17]}
   ];
   const book = {entries,originals:[{scan:16,src:'page'}]};
-  const document = {
-    createDocumentFragment:()=>({nodes:[],append(...parts) {this.nodes.push(...parts);}}),
-    createElement:()=>'<br>'
-  };
   const window = {READER_BOOK:book};
-  vm.runInNewContext(apply(layout,edition), {window,document,Intl});
-  return {entries:book.entries, caption:window.BookLayout.caption};
+  vm.runInNewContext(apply(markup,edition), {window,Intl});
+  return {labels, entries:book.entries, ...window.BookLayout, groupSpan:window.groupSpan};
 }
 
-test('authenticated edition reuses caption layout with source order and stable text points', () => {
-  const {entries,caption} = fixture();
-  assert.deepEqual(Array.from(entries,row=>row.type||row.kind),['heading','image','image']);
-  const figure = entries[1];
-  assert.equal(figure.originalScan,16);
-  assert.equal(figure.caption,'川𠮷み\u3099ち\n');
-  assert.deepEqual(Array.from(figure.captionRows,row=>row.text),['川𠮷','み\u3099ち']);
-  const el = {replaceChildren(part) {this.parts = [...part.nodes];}};
-  caption(el,figure,1,'𠮷み\u3099ち');
-  assert.deepEqual(el.parts,['𠮷','<br>','み\u3099ち']);
-  caption(el,figure,2,'み\u3099ち');
-  assert.deepEqual(el.parts,['み\u3099ち']);
-  caption(el,entries[2],0,entries[2].caption);
-  assert.equal(el.ordinary,'既存の図説');
-});
+for (const [name,markup] of [['eager',eager],['cooperative',cooperative]]) {
+  test(name + ' pagination keeps one printed sheet and the original bookmark span', () => {
+    const {labels,entries,paginateOneFigure,groupSpan} = fixture(markup);
+    assert.deepEqual(Array.from(entries,row=>row.type||row.kind),['heading','image','image']);
+    const figure = entries[1];
+    assert.equal(figure.originalScan,16);
+    assert.equal(figure.caption,'');
+    assert.deepEqual(Array.from(figure.captionRows,row=>row.text),labels);
+    assert.deepEqual(Array.from(figure.captionRows,row=>row.order),[0,1,2,3,4]);
+    const nextPoint = 100 + 1 + labels.reduce((total,text) =>
+      total + Array.from(new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(text)).length, 0);
+    const pages = paginateOneFigure(0,100);
+    assert.equal(pages.length,1);
+    assert.equal(pages[0].end,nextPoint);
+    assert.equal(pages[0].caption,'');
+    assert.equal(paginateOneFigure(1,nextPoint)[0].caption,'既存の図説');
+    if (groupSpan) {
+      assert.equal(groupSpan({figure:0}),nextPoint-100);
+      assert.equal(groupSpan({figure:1}),5);
+    }
+  });
+}
 
-test('adapts only the matching export, once', () => {
-  assert.equal(apply(layout,'other'),layout);
-  const prepared = apply(layout,edition);
+test('only the exact edition and supported engine are adapted, once', () => {
+  assert.equal(apply(eager,'other'),eager);
+  const prepared = apply(cooperative,edition);
   assert.equal(apply(prepared,edition),prepared);
   assert.equal(apply('<p>Other layout</p>',edition),'<p>Other layout</p>');
+  const different = cooperative.replace('Math.max(1, figures[item.figure].units.length)','1');
+  assert.equal(apply(different,edition),different);
 });
