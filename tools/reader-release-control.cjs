@@ -90,6 +90,14 @@ const BOOKSHELF_EDIT_UI_GIT_BLOBS=Object.freeze({
  'reader/library/index.html':'486e2ec70871e25618d5de49c3ba2a32b3a3373b',
  'reader/library/sw.js':'79af784ba1dd6f642919c8f027d738edb1550172'
 });
+// Self-read OCR editions use a separate signed private catalogue. Pin the complete
+// public shell and its owner-key verifier without changing the official ledger's policy.
+const WHOLE_BOOK_OCR_UI_GIT_BLOBS=Object.freeze({
+ ...BOOKSHELF_EDIT_UI_GIT_BLOBS,
+ 'reader/library/app.js':'cb94736b2e187be4ef1698497b118091ea5febfa',
+ 'reader/library/index.html':'5c4d4b99dd279258925fd8cd9486468b9ec8092e',
+ 'reader/library/sw.js':'4b7d14ba27ee3205d8dfe2f143295b2ed348b7f8'
+});
 function implementationHash(){return objHash(Object.fromEntries(IMPLEMENTATION.map(f=>[f,hash(fs.readFileSync(path.join(__dirname,f)))])));}
 const POST=new Set(['G8-03','G8-04','G8-08']);
 const REQUIRED=new Set(['G1-01','G1-02','G1-04','G2-04','G2-05','G3-01','G3-03','G3-05','G3-06','G3-07','G4-01','G4-03','G6-02','G6-05','G6-12','G7-01','G7-02','G7-03','G7-04','G8-01','G8-02','G8-03','G8-04','G8-05','G8-07','G8-08','G8-11']);
@@ -380,7 +388,8 @@ function admittedBookshelfNavUI(root,policy){
  // Each shell revision admits one exact combination of reader, cache and
  // caption runtime. An older review may still verify its own original host.
  const shelfWorker=fs.readFileSync(safe(root,'reader/library/sw.js'),'utf8');
- const editShelfFit=shelfWorker.includes("const CACHE='private-bookshelf-shell-v40-edit-20261201';");
+ const wholeBookOCR=shelfWorker.includes("const CACHE='private-bookshelf-shell-v41-whole-book-ocr-20261201';");
+ const editShelfFit=wholeBookOCR||shelfWorker.includes("const CACHE='private-bookshelf-shell-v40-edit-20261201';");
  const freshTextSurface=editShelfFit||shelfWorker.includes("const CACHE='private-bookshelf-shell-v39-saved-edition-20261124';");
  const novelPaint=freshTextSurface||shelfWorker.includes("const CACHE='private-bookshelf-shell-v38-saved-edition-20261124';");
  const fastResume=novelPaint||shelfWorker.includes("const CACHE='private-bookshelf-shell-v37-saved-edition-20261124';");
@@ -490,7 +499,7 @@ function admittedBookshelfNavUI(root,policy){
    novelPaint?'6b1ff38446b9aa4748637d9f69cd52a3806abb10':
    fastResume?'3f8fb3da5047196edde780716ae0381a00c9bf74':poetryRubyFit?'87c1cb57df4c4be1d590be81406aca4f14c45c4e':
    editorialCounterFit?'e84245ac9374ba9987da1a68057e2c8cc4a75494':'e130064400531605a4d4ef8aebeda68d5204aebf'}:SAVED_EDITION_UI_GIT_BLOBS;
- const sortPins=editShelfFit?BOOKSHELF_EDIT_UI_GIT_BLOBS:savedEditionFit?savedEditionPins:textCoversFit?BOOKSHELF_TEXT_COVER_UI_GIT_BLOBS:captionFit?{...BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS,
+ const sortPins=wholeBookOCR?WHOLE_BOOK_OCR_UI_GIT_BLOBS:editShelfFit?BOOKSHELF_EDIT_UI_GIT_BLOBS:savedEditionFit?savedEditionPins:textCoversFit?BOOKSHELF_TEXT_COVER_UI_GIT_BLOBS:captionFit?{...BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS,
   'reader/library/sw.js':'51eb5303c9949fa89baaa1eb27ce0207a18207cb'}:BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS;
  let sortChanged=0;
  for(const [f,pin] of Object.entries(sortPins)){
@@ -536,10 +545,11 @@ function admittedBookshelfNavUI(root,policy){
   const deviceSave=index.includes('app.js?v=bookshelf-device-save-20261121')&&
     sw.includes('private-bookshelf-shell-v23-device-save-20261121')&&sw.includes('app.js?v=bookshelf-device-save-20261121');
   const coverAssets=editShelfFit?'bookshelf-edit-20261201':savedEditionFit?'bookshelf-saved-edition-20261124':'bookshelf-textcovers-20261123';
+  const appRevision=wholeBookOCR?'bookshelf-whole-book-ocr-20261201':coverAssets;
   const textCoversEntry=textCoversFit&&
-    index.includes('app.js?v='+coverAssets)&&
+    index.includes('app.js?v='+appRevision)&&
     index.includes('app.css?v='+coverAssets)&&
-    sw.includes('app.js?v='+coverAssets)&&
+    sw.includes('app.js?v='+appRevision)&&
     sw.includes('app.css?v='+coverAssets)&&
     !index.includes('<script src="./book-covers.js"></script>')&&
     !sw.includes("'./book-covers.js'")&&
@@ -549,11 +559,12 @@ function admittedBookshelfNavUI(root,policy){
     (captionFit||sw.includes("const CACHE='private-bookshelf-shell-v30-registration-20261122';"))&&sw.includes('shelf-registration.mjs');
   if(registration){
     const files={
-      "reader/library/storage.js": savedEditionFit ? "31863fa05967c715a7ce348b751727e0fc20d5a9ebb17cb0f3216f60eac9cab3" : "af781a3639386a04402ad2c07a7dee579bc94cd218307ef5ab5f7fb42196f961",
+      "reader/library/storage.js": wholeBookOCR ? "dd80aab3f0ebae9bfce96f20f28308ce47d5e65ba0aeb19df2ff87c287738753" : savedEditionFit ? "31863fa05967c715a7ce348b751727e0fc20d5a9ebb17cb0f3216f60eac9cab3" : "af781a3639386a04402ad2c07a7dee579bc94cd218307ef5ab5f7fb42196f961",
       "reader/library/shelf-registration.mjs": editorialFit ? "52fc18703284a53edc03d3d38118fe0758c50d70e4e6d2ad5ab8523759764714" : "11e3ec6ff89c69ce1df25a5197e09d9052c8b7e567e43b7fd3a85428e8e06a4c",
       "reader/library/wh1-caption-ruby.js": captionFit ? "54e6296d91724811fe357bb5da6884b4827eb26fc0939339dca7f8e2cec675a6" : "81898e2e602327606e2369b333c726793f2eab1869e27a0438fc2d6fd107fcd6",
       "reader/wh1/full/index.html": "389750d3d6cd32459a8af698595ae1e48e5819aef79aa3c1f8754fa2883ba381"
 };
+    if(wholeBookOCR)files['reader/library/ocr-draft.mjs']='1f62a293f08ab220cf8e1e93b9d0066612e4c304f1a6fbb6a076cf5948a06644';
     for(const [name,pin] of Object.entries(files)){
       const bytes=fs.readFileSync(safe(root,name));demand(hash(bytes)===pin,'REGISTRATION_FILE_CHANGED '+name);approved[name]=pin;
     }

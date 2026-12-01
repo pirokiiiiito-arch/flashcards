@@ -155,14 +155,16 @@
       .map(p=>({id:p.id,name:String(p.name||''),size:Number(p.size)}));
     if(parts.length!==b.parts.length)return null;
     return {id:b.id,editionUpdate:b.editionUpdate===true,title:b.title.slice(0,140),sortTitle:typeof b.sortTitle==='string'?b.sortTitle.slice(0,140):'',subtitle:String(b.subtitle||'').slice(0,170),
-      status:String(b.status||''),scans:Number(b.scans)||null,totalBytes:Number(b.totalBytes)||parts.reduce((s,p)=>s+p.size,0),parts,coverFileId:/^[A-Za-z0-9_-]{12,128}$/.test(b.coverFileId||'')?b.coverFileId:null,format:'unified-zip-v1'};
+      status:String(b.status||''),scans:Number(b.scans)||null,totalBytes:Number(b.totalBytes)||parts.reduce((s,p)=>s+p.size,0),parts,coverFileId:/^[A-Za-z0-9_-]{12,128}$/.test(b.coverFileId||'')?b.coverFileId:null,format:'unified-zip-v1',
+      ...(b.draftV1 ? {draftV1:b.draftV1} : {})};
   }
   async function refreshSaved() {
     const meta=await LibraryDB.listMeta().catch(()=>[]);
     savedIds=new Set(meta.filter(m=>m.id!=='uk-interiors'||Number(m.size)===126760402).map(m=>m.id));
     if(!savedIds.has('wh1') && await LibraryDB.hasBook('wh1')) savedIds.add('wh1');
     const temp=meta.filter(m=>!books.some(b=>b.id===m.id)).map(m=>({id:m.id,title:m.title||m.id,sortTitle:m.sortTitle||'',
-      subtitle:m.subtitle||'端末に保存済み',scans:m.scans,totalBytes:m.size,parts:[],status:'端末保存済み'}));
+      subtitle:m.subtitle||'端末に保存済み',scans:m.scans,totalBytes:m.size,parts:[],
+      status:m.draftBook?.status||'端末保存済み',registrationChannel:m.draftBook?'auto-ocr':undefined}));
     for(const b of temp)books.push(b);
     books.sort(compareBookTitles);
     renderShelf();
@@ -185,7 +187,7 @@
     if(editingShelf){const mark=document.createElement('span');mark.className='book-select-mark';mark.setAttribute('aria-hidden','true');mark.textContent=selectedBookIds.has(book.id)?'✓':'';wrap.append(mark);}
     if(savedIds.has(book.id)){const s=document.createElement('span');s.className='cover-state';s.textContent='端末に保存済み';wrap.append(s);}
     const info=document.createElement('span');const title=document.createElement('span');title.className='book-name';title.textContent=book.title;
-    const sub=document.createElement('span');sub.className='book-sub';sub.textContent=book.subtitle||((book.totalBytes)?nice(book.totalBytes):'統合読書版');info.append(title,sub);
+    const sub=document.createElement('span');sub.className='book-sub';sub.textContent=book.registrationChannel==='auto-ocr'?book.status:book.subtitle||((book.totalBytes)?nice(book.totalBytes):'統合読書版');info.append(title,sub);
     button.append(wrap,info);button.onclick=()=>editingShelf?toggleBookSelection(book):showBook(book);
     return button;
   }
@@ -207,9 +209,17 @@
     if(!meta)return false;
     if(book.registrationRoot&&book.parts.length&&tokenValid()){
       if(meta.registrationRoot&&meta.registrationRoot!==book.registrationRoot)return true;
+      if(Boolean(meta.draftBook)!==(book.registrationChannel==='auto-ocr'))return true;
       if(!meta.registrationRoot&&(book.registrationChannel!=='existing'||meta.subtitle!==book.subtitle||meta.size!==book.totalBytes))return true;
     }
     return await LibraryDB.savedEditionState?.(meta)==='changed';
+  }
+  async function currentSavedBook(book){
+    const meta=await LibraryDB.getMeta(book.id);
+    if(meta?.draftBook && book.registrationChannel==='auto-ocr' && tokenValid() && book.parts.length){
+      return book.registrationRoot===meta.registrationRoot;
+    }
+    return await LibraryDB.savedEditionState?.(meta,true)==='current';
   }
   async function showBook(book){if(shelfRemovals.has(book.id))return;selected=book; $('detailTitle').textContent=book.title;
     const proof=book.sourceProof;
@@ -229,7 +239,7 @@
     if(selected!==book||$('bookPanel').hidden)return;
     const repairLink=local&&requestedUpdate===book.id;
     let revisionKnown=false;
-    if(repairLink&&!update)revisionKnown=await LibraryDB.savedEditionState?.(await LibraryDB.getMeta(book.id),true)==='current';
+    if(repairLink&&!update)revisionKnown=await currentSavedBook(book);
     if(selected!==book||$('bookPanel').hidden)return;
     $('readSavedBook').hidden=!local||(!update&&!(repairLink&&!revisionKnown));
     if(update){
@@ -253,7 +263,7 @@
     if(update){
       if(!tokenValid()){connectForBook=book.id;closeSheet('book');openSettings();return;}
       const meta=await LibraryDB.getMeta(book.id);
-      if(book.parts.length&&book.registrationRoot&&book.registrationRoot!==meta?.registrationRoot){await download(book);return;}
+      if(book.parts.length&&book.registrationRoot&&(book.registrationRoot!==meta?.registrationRoot||Boolean(meta?.draftBook)!==(book.registrationChannel==='auto-ocr'))){await download(book);return;}
       if(await refreshCloud()&&selected?.id===book.id){
         const refreshed=books.find(row=>row.id===book.id);
         if(refreshed?.parts.length&&refreshed.registrationRoot!==meta?.registrationRoot)await showBook(refreshed);
@@ -262,7 +272,7 @@
       return;
     }
     if(savedIds.has(book.id)&&requestedUpdate===book.id&&
-       await LibraryDB.savedEditionState?.(await LibraryDB.getMeta(book.id),true)!=='current'){
+       !(await currentSavedBook(book))){
       if(!tokenValid()){connectForBook=book.id;closeSheet('book');openSettings();}
       else if(await refreshCloud()&&selected?.id===book.id)await showBook(books.find(row=>row.id===book.id)||book);
       return;
@@ -366,7 +376,7 @@
       }
       const found=discoveredBooks(files);
       const rejectedIds=new Set([...catalog,...found].map(b=>b.id));
-      const previous=books.filter(b=>b.registrationRoot && rejectedIds.has(b.id));
+      const previous=books.filter(b=>b.registrationRoot && b.registrationChannel!=='auto-ocr' && rejectedIds.has(b.id));
       const admitted=await LibraryDB.catalogFilter([...catalog,...found,...previous]);
       const seen=new Set();books=[];
       for(const b of admitted){if(seen.has(b.id))continue;seen.add(b.id);books.push(b);}

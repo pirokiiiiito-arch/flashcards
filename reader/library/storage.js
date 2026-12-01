@@ -4,15 +4,36 @@ const LibraryDB = (() => {
   const DB = 'private-bookshelf-v1';
   const VERSION = 1;
   const rulesURL = new URL('./shelf-registration.mjs', document.currentScript.src).href;
+  const draftsURL = new URL('./ocr-draft.mjs', rulesURL).href;
   const admittedReads = new WeakMap();
   async function authorizeFile(book, blob) {
+    if (book.draftV1) {
+      const drafts = await import(draftsURL);
+      return drafts.admitDraftBlob(book, blob);
+    }
+    if (!book.parts?.length) {
+      const saved = await getMeta(book.id).catch(()=>null);
+      if (saved?.draftBook?.id === book.id && saved.size === blob.size) {
+        const drafts = await import(draftsURL);
+        try { return {...await drafts.admitDraftBlob(saved.draftBook, blob), draftBook:saved.draftBook}; }
+        catch (_) { /* A file with this ID may also be an officially reviewed edition. */ }
+      }
+    }
     const policy = await import(rulesURL);
     return policy.admitBlob(book, blob, await policy.ledger(true));
   }
   async function catalogFilter(entries) {
-    const policy = await import(rulesURL), active = await policy.ledger(true), admitted = [];
+    const policy = await import(rulesURL), admitted = [];
+    let active;
     for (const book of entries) {
-      const record = await policy.admitEntry(book, active);
+      let record;
+      if (book.draftV1) {
+        const drafts = await import(draftsURL);
+        record = await drafts.admitDraftEntry(book);
+      } else {
+        active ||= await policy.ledger(true);
+        record = await policy.admitEntry(book, active);
+      }
       if (record) admitted.push({...book, registrationRoot:record.chunkRoot, registrationChannel:record.channel || 'existing',
         sourceProof:record.evidence?.sourceProof || null});
     }
@@ -20,6 +41,8 @@ const LibraryDB = (() => {
   }
   async function savedEditionState(meta,requireCurrent=false) {
     if(!meta?.id)return 'unknown';
+    // Only the connected owner's Drive catalogue identifies the latest private edition.
+    if(meta.draftBook)return 'unknown';
     try {
       const policy=await import(rulesURL);
       let registry;
@@ -114,6 +137,13 @@ const LibraryDB = (() => {
         const admission=await authorizeFile(book,blob);
         if(validate)await validate(blob);
         meta.registrationRoot=admission.chunkRoot;
+        if(admission.channel==='auto-ocr'){
+          const source=book.draftV1?book:admission.draftBook;
+          meta.draftBook={id:source.id,title:source.title,status:source.status,subtitle:source.subtitle,
+            scans:source.scans,totalBytes:source.totalBytes,format:source.format,
+            parts:source.parts.map(p=>({id:p.id,size:p.size})),draftV1:source.draftV1};
+          meta.title=source.title;meta.subtitle=source.subtitle;meta.scans=source.scans;
+        }
         await new Promise((resolve,reject)=>{
           const tx=db.transaction(['books','chunks'],'readwrite'),books=tx.objectStore('books'),old=books.get(book.id);
           old.onsuccess=()=>{
@@ -173,7 +203,16 @@ const LibraryDB = (() => {
           if(!Number.isInteger(meta.count)||meta.count<1||meta.count>100000){reject(new Error('書籍の保存情報が不正です'));return;}
           generationBlob(tx.objectStore('chunks'),meta).then(blob=>resolve({blob,meta}),reject);
         };
-      }).then(saved=>{if(saved?.meta.registrationRoot)admittedReads.set(saved.blob,id);return saved;});
+      }).then(async saved=>{
+        if(saved?.meta.draftBook){
+          const draft=saved.meta.draftBook;
+          const admitted=await (await import(draftsURL)).admitDraftEntry(draft);
+          if(!admitted || draft.id!==id || admitted.chunkRoot!==saved.meta.registrationRoot || admitted.bytes!==saved.blob.size)
+            throw new Error('端末に保存した自動校正版の情報を確認できません。');
+        }
+        if(saved?.meta.registrationRoot)admittedReads.set(saved.blob,id);
+        return saved;
+      });
     }finally{db.close();}
   }
   async function saveBlob(book, blob, onProgress) {

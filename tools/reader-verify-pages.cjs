@@ -10,6 +10,7 @@ const shelfFiles=[
  ['reader/library/app.js','script'],['reader/library/storage.js','script'],
  ['reader/library/novel-resume-layout.js','script'],
  ['reader/library/sw.js','script'],['reader/library/shelf-registration.mjs','script'],
+ ['reader/library/ocr-draft.mjs','script'],
  ['reader/quality/shelf-registration.json','json']
 ];
 function shelfTargets(root){
