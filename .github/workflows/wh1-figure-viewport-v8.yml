@@ -38,6 +38,8 @@ jobs:
         run: |
           npm install --prefix /tmp/wh1-v9-browser --no-package-lock playwright@1.56.1
           /tmp/wh1-v9-browser/node_modules/.bin/playwright install --with-deps chromium webkit
+          sudo apt-get install -y fonts-noto-cjk
+          test -n "$(fc-list :lang=ja)"
       - name: Check source-layout clipping and figure to text transitions
         env:
           NODE_PATH: /tmp/wh1-v9-browser/node_modules
