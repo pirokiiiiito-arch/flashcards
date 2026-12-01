@@ -371,6 +371,7 @@ async function checkHistoryBodyColumns(browser, engine) {
       diagnostics.push(await checkParentChildDiagnostics(browser, engine, output));
       diagnostics.push(await checkParentChildDiagnostics(browser, engine, output, libraryShell, 'library'));
       historyBody.push(...await checkHistoryBodyColumns(browser, engine));
+      await require('./reader-history-text-browser.cjs')(browser, libraryShell, decorate(fixture));
     } finally {
       await browser.close();
     }

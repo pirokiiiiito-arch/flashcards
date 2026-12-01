@@ -8,6 +8,7 @@ on:
       - 'tools/build-wh1-figure-viewport-v8.py'
       - 'tools/build-wh1-library-v9.py'
       - 'tests/*wh1-figure-viewport-v8*'
+      - 'tests/reader-history-text-browser.cjs'
       - 'tests/*wh1-library*'
       - 'tests/wh1-display-check-v9.test.cjs'
       - '.github/workflows/wh1-figure-viewport-v8.yml'
@@ -18,7 +19,7 @@ jobs:
   browser-layout:
     # Playwright 1.56.1 does not support Ubuntu 26.04 (current ubuntu-latest).
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,12 +35,18 @@ jobs:
           node --check reader/library/sw.js
           node --check reader/wh1/all/sw.js
           node --test tests/wh1-figure-viewport-v8.test.cjs tests/wh1-display-check-v9.test.cjs tests/wh1-library-routing.test.cjs tests/wh1-library-build.test.cjs
-      - name: Install browser test engines
+      - name: Install Playwright
+        run: npm install --prefix /tmp/wh1-v9-browser --no-package-lock playwright@1.56.1
+      - name: Install Chromium and WebKit
+        run: /tmp/wh1-v9-browser/node_modules/.bin/playwright install --with-deps chromium webkit
+      - name: Install Japanese fonts and verify the reader's font families
         run: |
-          npm install --prefix /tmp/wh1-v9-browser --no-package-lock playwright@1.56.1
-          /tmp/wh1-v9-browser/node_modules/.bin/playwright install --with-deps chromium webkit
-          sudo apt-get install -y fonts-noto-cjk
-          test -n "$(fc-list :lang=ja)"
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends fonts-noto-cjk
+          for family in "Noto Serif CJK JP" "Noto Sans CJK JP"; do
+            selected=$(fc-match -f '%{family}' "$family:lang=ja:charset=5c71")
+            echo "$family -> $selected"
+            [[ "$selected" == *"$family"* ]]
+          done
       - name: Check source-layout clipping and figure to text transitions
         env:
           NODE_PATH: /tmp/wh1-v9-browser/node_modules
