@@ -14,7 +14,8 @@ SHELL = '<meta charset="utf-8"><script src="/standalone-stream-check.js"></scrip
 class LargeBookCache(unittest.TestCase):
     def test_cache_generations(self):
         with sync_playwright() as pw:
-            executable = os.environ.get('CHROME_PATH') or shutil.which('chromium') or pw.chromium.executable_path
+            executable = (os.environ.get('CHROME_PATH') or shutil.which('google-chrome')
+                          or shutil.which('chromium') or pw.chromium.executable_path)
             browser = pw.chromium.launch(executable_path=executable, args=['--no-sandbox'])
             try:
                 context = browser.new_context()
