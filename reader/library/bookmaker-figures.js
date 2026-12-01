@@ -3,6 +3,48 @@
 (function (root) {
   'use strict';
 
+  // The exported OCR rows stay available verbatim in the original comparison.
+  // Only the native paginator receives these source-checked display boundaries.
+  function prepareLegacyText(book) {
+    const continuations = new WeakSet();
+    const unindented = new WeakSet();
+    const suppressedBreaks = new Set();
+    // Printed paragraph starts in the affected scan, verified from the original.
+    const starts = new Set([1,3,8,16,22,35,45,50]);
+    let printedHeading;
+    for (let i = 0; i < book.entries.length; i++) {
+      const row = book.entries[i];
+      if (row.scan === 22 && row.type === 'body' && row.sourceRef?.[0] === 22) {
+        const match = /^p00022-l(\d{3})$/.exec(row.id);
+        const n = match && Number(match[1]);
+        const previous = book.entries[i-1];
+        if (n === 14 && previous?.id === 'p00022-f002') unindented.add(row);
+        if ((n >= 2 && n <= 10 || n >= 15 && n <= 56) && !starts.has(n) &&
+            previous?.type === 'body' && previous.scan === row.scan &&
+            previous.sourceRef?.[1] + 1 === row.sourceRef[1]) continuations.add(row);
+      }
+      if (row.scan !== 21 || row.type !== 'heading') continue;
+      const order = row.order;
+      if (order !== 1 && order !== 2) continue;
+      const id = n => 'p00021-l00' + (n + 1);
+      const prior = book.entries[i-2], gap = book.entries[i-1];
+      if (row.id !== id(order) || row.sourceHeadingId !== row.id || gap?.kind !== 'break' ||
+          prior?.id !== id(order-1) || prior.type !== 'heading' || prior.scan !== row.scan) continue;
+      row.continuesHeading = true;
+      suppressedBreaks.add(gap);
+      if (order === 2 && row.text.length === 6 && row.text[0] === 'F') printedHeading = row;
+    }
+    if (suppressedBreaks.size) book.entries = book.entries.filter(row => !suppressedBreaks.has(row));
+    return {
+      continuations, unindented,
+      correctHeading(row, part) {
+        if (row === printedHeading && !part.continued && part.displayText?.[0] === 'F') {
+          part.displayText = 'P' + part.displayText.slice(1);
+        }
+      }
+    };
+  }
+
   function prepareCaptions(book, legacy) {
     const linesByFigure = new Map();
     const segmenter = typeof Intl.Segmenter === 'function'
@@ -120,8 +162,18 @@
     const signature = 'function caption(el, figure, start, text, write) {';
     if (!tail.includes(signature) || (!legacy && !(tail.includes('BookLayout.useSourceLayout(f,entry);') &&
         tail.includes("figure.caption = '';\n    figure.units.length = span;")))) return markup;
-    const init = 'const paintSheetCaption = (' + prepareCaptions + ')(window.READER_BOOK,' + legacy + ');\n';
-    return markup.slice(0,start) + init + tail.replace(signature, signature +
+    let init = 'const paintSheetCaption = (' + prepareCaptions + ')(window.READER_BOOK,' + legacy + ');\n';
+    let reader = tail;
+    const heading = '      el.dataset.headingLevel = row.level;';
+    const paragraph = "      el.classList.add('book-paragraph');";
+    const join = 'sourceJoined:b.joinPrevious===true';
+    if (legacy && reader.includes(heading) && reader.includes(paragraph) && reader.includes(join)) {
+      init += 'const bookmakerLegacyText = (' + prepareLegacyText + ')(window.READER_BOOK);\n';
+      reader = reader.replace(heading, heading + '\n      bookmakerLegacyText.correctHeading(row, p);')
+        .replace(paragraph, paragraph + "\n      if (bookmakerLegacyText.unindented.has(row)) el.classList.add('continued');")
+        .replaceAll(join, join + '||bookmakerLegacyText.continuations.has(b)');
+    }
+    return markup.slice(0,start) + init + reader.replace(signature, signature +
       '\n    if (!paintSheetCaption(el, figure, start, text, write, paintNativeCaption))' +
       ' paintNativeCaption(el, figure, start, text, write);\n  }\n  ' +
       signature.replace('function caption(', 'function paintNativeCaption('));

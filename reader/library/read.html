@@ -118,6 +118,7 @@ THE SOFTWARE.
 <script src="./bookmaker-warichu.js"></script>
 <script src="./bookmaker-title-page.js"></script>
 <script src="./bookmaker-figures.js"></script>
+<script src="./bookmaker-history-figure.js"></script>
 <script src="./wh1-caption-ruby.js"></script>
 <script src="./wh1-exact-pagination.js"></script>
 <script id="wh2-unified-swipe-host-v1">
@@ -1449,7 +1450,15 @@ async function loadBook(file,shouldSave=true){
     }
     if(m.template_profile==='world_history_1' && m.originalImageHandling==='blob-v1'){
      markup=window.BookmakerFigures.apply(markup,m.sha256);
+     markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;
     }
+    // BEGIN BookMaker history body geometry
+    if(m.template_profile==='world_history_1' && m.originalImageHandling==='blob-v1' &&
+       markup.includes('window.BookLayout = (() => {') && !markup.includes('id="bookmaker-history-body"')){
+     const style=await fetch('./bookmaker-history-body.css').then(r=>r.ok?r.text():'').catch(()=>'');
+     if(style)markup=markup.replace('</head>',()=>'<style id="bookmaker-history-body">'+style+'</style></head>');
+    }
+    // END BookMaker history body geometry
     if(contentsCSS && markup.includes('function paintContents(') && !markup.includes('id="bookmaker-contents-layout"')){
      markup=markup.replace('</head>',()=>'<style id="bookmaker-contents-layout">'+contentsCSS+'</style></head>');
     }

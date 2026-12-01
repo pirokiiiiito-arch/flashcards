@@ -1,12 +1,12 @@
 /* Offline cache for the app shell only. Never cache private Drive book content. */
 'use strict';
-const CACHE='private-bookshelf-shell-v50-whole-book-ocr-20261201';
+const CACHE='private-bookshelf-shell-v51-whole-book-ocr-20261201';
 const REVISION='wh1-library-v9-20261110';
 const local=path=>new URL(path,self.registration.scope).href;
 const ASSETS=[
   './index.html','./app.css?v=bookshelf-edit-20261201','./app.js?v=bookshelf-whole-book-ocr-20261201',
   './wh1-reader-routing.js?v='+REVISION,'./wh1-caption-ruby.js',
-  './storage.js?v=whole-book-ocr-20261201','./shelf-registration.mjs','./ocr-draft.mjs','../quality/shelf-registration.json','./read.html','./novel-resume-layout.js','./bookmaker-warichu.js','./bookmaker-title-page.js','./bookmaker-contents.css','./bookmaker-figures.js','./wh3-format.html','./wh1-exact-pagination.js',
+  './storage.js?v=whole-book-ocr-20261201','./shelf-registration.mjs','./ocr-draft.mjs','../quality/shelf-registration.json','./read.html','./novel-resume-layout.js','./bookmaker-warichu.js','./bookmaker-title-page.js','./bookmaker-contents.css','./bookmaker-history-body.css','./bookmaker-history-figure.js','./bookmaker-figures.js','./wh3-format.html','./wh1-exact-pagination.js',
   './standalone-stream-check.js','./large-standalone.js','./large-book-cache.js','./large-book-images.js',
   './read-wh1-v9.html','./wh1-pager-v9.js?v='+REVISION,
   './wh1-figure-viewport-v9.js?v='+REVISION,

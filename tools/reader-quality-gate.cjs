@@ -27,6 +27,7 @@ const STATES=new Set(['not_run','passed','failed','needs_source_review','not_app
 const NON_NA=new Set(['G1-01','G1-02','G2-05','G3-01','G4-03','G7-01','G7-02','G7-03','G7-04','G8-01','G8-02','G8-03','G8-04','G8-05','G8-07','G8-08']);
 function allowed(p){return typeof p==='string'&&/^reader\/[A-Za-z0-9_./-]+$/.test(p)&&!p.includes('..');}
 // Restore only the exact opted-in public input shell before validating the frozen legacy engine.
+const HISTORY_BODY_HOST_BLOB='4478d2b37f67725ff3efdddcc8c750124035a3d5';
 const FIGURE_CAPTION_HOST_BLOB='0fe5a3eb9bac1dadf62317bf269e93889fad3b36';
 const DEFERRED_LAYOUT_HOST_BLOB='a22c5512408c7bf270b10a5f063e7b3eb8100605';
 const CHUNKED_ARCHIVE_HOST_BLOB='3090330709671efc86848d339e51f834ef53c07f';
@@ -41,6 +42,14 @@ const SAVED_EDITION_HOST_BLOB='9a9450d58f7427459a403d9e23c09ad047ae1723';
 const MANIFEST_ORIGINALS_HOST_BLOB='f83259c8f29cfbc7ddc8bd55c4ea912b09d1dac4';
 const COMPACT_ORIGINALS_HOST_BLOB='a83aadec3e9addb000003da07d5b988e557c18cf';
 function priorNativeInputReader(data,root=ROOT){
+  if(blobSHA(data)===HISTORY_BODY_HOST_BLOB){
+    const prior=data.toString('utf8')
+      .replace('<script src="./bookmaker-history-figure.js"></script>\n','')
+      .replace('     markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;\n','')
+      .replace(/    \/\/ BEGIN BookMaker history body geometry[\s\S]*?    \/\/ END BookMaker history body geometry\n/,'');
+    data=Buffer.from(prior);
+    if(blobSHA(data)!==FIGURE_CAPTION_HOST_BLOB)throw Error('HISTORY_BODY_HOST_REVERSE_CHECK_FAILED');
+  }
   if(blobSHA(data)===FIGURE_CAPTION_HOST_BLOB){
     const prior=data.toString('utf8')
       .replace('<script src="./bookmaker-figures.js"></script>\n','')
@@ -790,4 +799,4 @@ if(require.main===module){
  if(r.errors&&r.errors.length)process.exitCode=1;
  else console.log('SCHEMA PASS ONLY (not OCR certification): '+r.paths+' routes, '+r.managed+' managed, '+r.legacy+' frozen legacy');
 }
-module.exports={FIGURE_CAPTION_HOST_BLOB,DEFERRED_LAYOUT_HOST_BLOB,CHUNKED_ARCHIVE_HOST_BLOB,LARGE_ARCHIVE_HOST_BLOB,CONTENTS_HOST_BLOB,TITLE_PAGE_HOST_BLOB,INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};
+module.exports={HISTORY_BODY_HOST_BLOB,FIGURE_CAPTION_HOST_BLOB,DEFERRED_LAYOUT_HOST_BLOB,CHUNKED_ARCHIVE_HOST_BLOB,LARGE_ARCHIVE_HOST_BLOB,CONTENTS_HOST_BLOB,TITLE_PAGE_HOST_BLOB,INLINE_NOTE_HOST_BLOB,FAST_RESUME_HOST_BLOB,POETRY_RUBY_HOST_BLOB,EDITORIAL_COUNTER_HOST_BLOB,SAVED_EDITION_HOST_BLOB,MANIFEST_ORIGINALS_HOST_BLOB,COMPACT_ORIGINALS_HOST_BLOB,priorNativeInputReader,validate,standardCheck,reportCheck,blobSHA,approvedUKWh1GeometryUI,entryPaths,RULES,ID};

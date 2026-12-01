@@ -189,8 +189,97 @@ async function checkParentChildDiagnostics(browser, engine, output, shell = chec
   } finally { await page.close(); }
 }
 
+async function checkHistoryBodyColumns(browser, engine) {
+  const templateDir = path.join(root, 'templates/reader/v2');
+  const html = fs.readFileSync(path.join(templateDir, 'mixed.html'), 'utf8')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace('<link rel="stylesheet" href="./standard.css">', '');
+  const baseStyle = fs.readFileSync(path.join(templateDir, 'standard.css'), 'utf8');
+  const bodyStyle = fs.readFileSync(path.join(root, 'reader/library/bookmaker-history-body.css'), 'utf8');
+  const observations = [];
+  function measure({reference, font}) {
+    if (reference) {
+      if (Number(document.getElementById('current-size').textContent.replace('px', '')) !== font) changeSize(font - 20);
+      currentPage = pages.findIndex(page => page.type === 'text');
+      showPage();
+      // The neutral range fixture ships one menu; match the four actions of a full-book reader.
+      const first = document.getElementById('wh1-start-top');
+      if (!document.getElementById('history-test-original')) {
+        const originals = document.createElement('button');
+        originals.id = 'history-test-original';
+        originals.className = 'nav-button';
+        originals.textContent = '原本';
+        first.before(originals);
+      }
+      document.getElementById('open-menu').textContent = '全巻';
+    } else {
+      document.documentElement.style.setProperty('--size', font + 'px');
+    }
+    const flow = document.querySelector(reference ? '#reader-page .text-flow' : '#text-flow');
+    flow.hidden = false;
+    const paragraph = document.createElement(reference ? 'p' : 'span');
+    if (!reference) {
+      paragraph.className = 'paragraph book-paragraph';
+      // The BookMaker paragraph renderer makes each logical paragraph a block.
+      paragraph.style.setProperty('display', 'block', 'important');
+    }
+    paragraph.append(document.createTextNode('山'.repeat(100)));
+    flow.replaceChildren(paragraph);
+    const range = document.createRange();
+    const counts = new Map();
+    for (let i = 0; i < paragraph.firstChild.length; i++) {
+      range.setStart(paragraph.firstChild, i);
+      range.setEnd(paragraph.firstChild, i + 1);
+      const x = Math.round(range.getBoundingClientRect().x);
+      counts.set(x, (counts.get(x) || 0) + 1);
+    }
+    const selectors = reference
+      ? ['#history-test-original','#wh1-start-top','#open-menu','.font-control','#back','#forward']
+      : ['#original','#first','#all','.font-control','#prev','#next'];
+    const controls = selectors.map(selector => {
+      const button = document.querySelector(selector), rect = button.getBoundingClientRect();
+      const css = getComputedStyle(button);
+      return [Math.round(rect.x),Math.round(rect.width),Math.round(rect.height),css.fontSize,css.fontWeight];
+    });
+    return {width:flow.clientWidth, height:flow.clientHeight, firstX:[...counts.keys()][0],
+      firstThree:[...counts.values()].slice(0, 3), controls};
+  }
+  for (const [width, height] of [[320, 640], [390, 666], [430, 820], [768, 960]]) {
+    const parent = await browser.newPage({viewport:{width, height}});
+    const candidate = await browser.newPage({viewport:{width, height}});
+    try {
+      await parent.setContent(libraryShell);
+      await parent.evaluate(html => {
+        document.getElementById('setup').hidden = true;
+        const reader = document.getElementById('reader');
+        reader.style.display = 'block';
+        reader.srcdoc = html;
+      }, decorate(fixture));
+      const child = await (await parent.locator('#reader').elementHandle()).contentFrame();
+      await child.waitForFunction(() => window.__FIXTURE_READY__ && pages.length);
+      await candidate.setContent(html);
+      await candidate.addStyleTag({content:baseStyle});
+      await candidate.addStyleTag({content:bodyStyle});
+      await candidate.locator('#book-title').evaluate(el => { el.textContent = '表示確認'; });
+      // Any ruby in a BookMaker export preallocates space, even when this page has none.
+      await candidate.locator('#text-flow').evaluate(el => { el.style.paddingRight = '.55em'; });
+      for (const font of [20, 30]) {
+        const expected = await child.evaluate(measure, {reference:true, font});
+        const actual = await candidate.evaluate(measure, {reference:false, font});
+        assert.deepEqual(actual, expected, engine + ' history body at ' + width + '×' + height + ' ' + font + 'px');
+        assert.equal(expected.firstThree[0] + 1, expected.firstThree[1], 'one-cell paragraph indent');
+        observations.push({engine, viewport:{width, height}, font, flow:actual});
+      }
+    } finally {
+      await Promise.all([parent.close(), candidate.close()]);
+    }
+  }
+  return observations;
+}
+
 (async () => {
   const results = [];
+  const historyBody = [];
   const diagnostics = [];
   const output = path.join(root, 'wh1-v8-test-results');
   fs.mkdirSync(output, {recursive: true});
@@ -281,6 +370,7 @@ async function checkParentChildDiagnostics(browser, engine, output, shell = chec
       }
       diagnostics.push(await checkParentChildDiagnostics(browser, engine, output));
       diagnostics.push(await checkParentChildDiagnostics(browser, engine, output, libraryShell, 'library'));
+      historyBody.push(...await checkHistoryBodyColumns(browser, engine));
     } finally {
       await browser.close();
     }
@@ -289,6 +379,8 @@ async function checkParentChildDiagnostics(browser, engine, output, shell = chec
     scope: 'v9 synthetic regression using actual source structure; not private-book or physical-iPhone validation',
     conditions: results.length, results, diagnostics
   }, null, 2));
+  fs.writeFileSync(path.join(output, 'history-body-columns.json'), JSON.stringify(historyBody, null, 2));
+  console.log('WH1_HISTORY_BODY_PASS ' + historyBody.length + ' shelf body comparisons.');
   console.log('WH1_V9_BROWSER_PASS ' + results.length + ' target conditions, Chromium and WebKit; source22 before source18. Synthetic content only.');
   console.log('WH1_DISPLAY_CHECK_PASS ' + diagnostics.length + ' entry/engine combinations; parent/child distinction and unchanged iframe geometry.');
 })().catch(error => {console.error(error); process.exit(1);});

@@ -95,6 +95,64 @@ test('does not pull ordinary unqualified v17 chapter headings into the figure',(
   assert.equal(book.entries.filter(row=>row.type==='heading').length,1);
   assert.equal(plate.caption.startsWith('庭園'),false);
 });
+test('verified OCR wraps and chapter title lines are display metadata only',()=>{
+  const native = engine + `
+    window.nativeRow = (b) => ({sourceJoined:b.joinPrevious===true});
+    window.paint = function(row, p) {
+      const classes = [];
+      const el = {dataset:{},classList:{add:cls=>classes.push(cls)}};
+      if (row.type === 'heading') {
+      el.dataset.headingLevel = row.level;
+      } else {
+      el.classList.add('book-paragraph');
+      }
+      return {classes,text:p.displayText};
+    };
+  `;
+  const hd = (scan,i,text) => {
+    const id = 'p000'+scan+'-l00'+i;
+    return {kind:'text',id,sourceHeadingId:id,type:'heading',level:2,scan,order:i-1,text};
+  };
+  const heads = [hd(21,1,'第一部'),hd(21,2,'庭園'),hd(21,3,'Fublic')];
+  const firstBreak = {kind:'break'};
+  const figure = n => ({kind:'image',scan:22,id:'p00022-f00'+n,caption:'',src:'crop',sourceScans:[22]});
+  const lines = Array.from({length:53},(_,i) => ({
+    id:'p00022-l'+String(i < 10 ? i+1 : i+4).padStart(3,'0'),
+    type:'body',kind:'text',scan:22,sourceRef:[22,i],text:'山と森'
+  }));
+  const after = hd(23,1,'後編');
+  const other = {kind:'text',type:'body',id:'p00023-l002',scan:23,sourceRef:[23,1],text:'庭園'};
+  const entries=[firstBreak, heads[0],{kind:'break'},heads[1],{kind:'break'},heads[2],
+    ...lines.slice(0,10),figure(1),figure(2),...lines.slice(10),{kind:'break'},after,other];
+  function read(sha) {
+    const book = {entries:structuredClone(entries)};
+    const window = {READER_BOOK:book};
+    vm.runInNewContext(apply(native,sha),{window,Intl,document});
+    return {book,window};
+  }
+  const {book,window} = read(edition);
+  const rows = book.entries;
+  assert.deepEqual(rows.slice(0,4).map(x=>x.id||x.kind),
+    ['break',...heads.map(x=>x.id)]);
+  assert.deepEqual(rows.slice(1,4).map(x=>!!x.continuesHeading),[false,true,true]);
+  assert.equal(rows.find(x=>x.id===after.id).continuesHeading,undefined);
+  assert.equal(rows.filter(x=>x.kind==='break').length,2);
+  assert.equal(rows[3].text,heads[2].text);
+  assert.equal(window.paint(rows[3],{displayText:rows[3].text}).text,'Public');
+  assert.equal(window.paint(rows[3],{continued:true,displayText:'ublic'}).text,'ublic');
+  const starts = [1,3,8,16,22,35,45,50];
+  for (const original of lines) {
+    const n=Number(original.id.slice(-3));
+    const row=rows.find(x=>x.id===original.id);
+    assert.deepEqual(row,original);
+    assert.equal(window.nativeRow(row).sourceJoined,!starts.includes(n) && n!==14);
+    assert.equal(window.paint(row,{displayText:row.text}).classes.includes('continued'),n===14);
+  }
+  assert.equal(window.nativeRow(rows.at(-1)).sourceJoined,false);
+  const untouched=read('other');
+  assert.deepEqual(untouched.book.entries,entries);
+  assert.equal(untouched.window.nativeRow(untouched.book.entries.find(x=>x.id===lines[1].id)).sourceJoined,false);
+});
 test('a source-checked heading glyph changes only on the matching signed sheet, with raw comparison intact',()=>{
   const raw = '(庭のパ' + 'あ'.repeat(9) + ')';
   const corrected = raw.slice(0,3) + 'バ' + raw.slice(4);

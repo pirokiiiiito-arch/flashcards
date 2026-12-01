@@ -1,0 +1,75 @@
+/* The WH1 shelf reserves its top strip outside the reader iframe. These
+   exports use a single document, including for the hidden measuring sheet. */
+body {
+  height: 100svh;
+  --paper: #fffdf7;
+  --chrome: #f8f9f5;
+  --ink: #273034;
+}
+.shelf-strip {
+  padding-inline: 12px;
+  gap: 10px;
+  background: #faf9f4;
+  border-color: #d6ddd8;
+  min-height: calc(44px + env(safe-area-inset-top));
+  padding-top: calc(3px + env(safe-area-inset-top));
+  padding-bottom: 3px;
+}
+.shelf-link {
+  padding: 6px 12px;
+  border-radius: 9px;
+  font: 600 14px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+.toolbar { padding: 5px 11px; border-color: #d9ded8; }
+.book-title { font-size: 15px; font-weight: 700; line-height: normal; letter-spacing: .02em; margin: 0 0 4px; }
+.controls { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.control-left { display: contents; }
+.tool-btn {
+  min-height: 36px; padding: 5px 6px; border: 1px solid #d5ded9; border-radius: 10px;
+  background: white; font-size: 12px; font-weight: 400; color: inherit;
+}
+.font-control { margin: 0; padding: 0; gap: 0; border-color: #d5ded9; }
+.font-control button { min-height: 34px; padding: 3px 6px; border-radius: 8px; font-size: 16px; font-weight: 600; }
+#current-size { min-width: 34px; font-size: 11px; color: #53676d; }
+.reader-footer { padding: 2px 12px calc(4px + env(safe-area-inset-bottom)); border-color: #e1e5df; }
+.progress-line { max-width: 520px; background: #e3e6e1; }
+#progress-fill { background: #8c6c5d; }
+.footer-inner { max-width: 520px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.page-nav { flex: none; min-width: 72px; min-height: 40px; padding: 6px 9px; border-color: #d8dfd8; border-radius: 9px; font-size: 14px; font-weight: 400; }
+.page-location { min-width: min(88px, 100%); font-size: 12px; color: #5b6b6d; }
+#page-major { font-size: 13px; font-weight: 650; color: #2c3538; }
+#page-minor { font-size: 10px; color: #7d8583; }
+.sheet:has(.text-flow:not([hidden])) { max-width: 520px; padding: 10px 12px; }
+.text-flow { width: calc(100% - var(--size) * 1.5); }
+/* The export reserves ruby space on both surfaces when any source page has ruby.
+   A plain page can use the same right edge as the printed-template body. */
+.text-flow:not(:has(ruby)) { padding-left: 0 !important; padding-right: 0 !important; }
+.text-flow > .book-paragraph:not(.printed-contents):not(.book-note) { margin: 0 0 .72em; }
+.text-flow > .book-paragraph:not(.printed-contents):not(.book-note):not(.book-line):not(.continued) { text-indent: 1em; }
+.text-flow > .book-paragraph:not(.printed-contents):not(.book-note)::before { content: none; }
+@media (max-width: 350px) {
+  .tool-btn { padding: 5px 4px; font-size: 11px; }
+  .font-control button { padding: 3px 5px; }
+  #current-size { min-width: 30px; }
+}
+@media (min-width: 521px) {
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .book-title { min-width: 0; margin: 0; font-size: 16px; }
+  .toolbar { padding-inline: max(11px, calc((100% - 520px) / 2)); }
+  .controls { flex-shrink: 0; min-height: 45px; gap: 7px; }
+  .tool-btn { min-height: 42px; padding: 7px 10px; font-size: 13px; }
+  #first { min-height: 40px; padding: 6px 8px; font-size: 12px; }
+  .font-control { padding: 2px; gap: 2px; }
+  .font-control button { min-height: 39px; padding: 5px 10px; font-size: 17px; }
+  #current-size { min-width: 40px; font-size: 12px; }
+}
+@media (min-width: 700px) {
+  .reader-main { padding: 10px 0; }
+  .sheet:has(.text-flow:not([hidden])) { max-width: 560px; border: 1px solid #e4e6de; }
+}
+/* WH1's compact breakpoint is a 620px reader below the 44px shelf bar. */
+@media (max-height: 664px) {
+  .toolbar { padding-top: 2px; padding-bottom: 2px; }
+  .reader-footer { padding-bottom: calc(2px + env(safe-area-inset-bottom)); }
+  .sheet:has(.text-flow:not([hidden])) { padding: 6px 9px; }
+}
