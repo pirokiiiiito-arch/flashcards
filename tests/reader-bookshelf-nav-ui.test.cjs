@@ -254,9 +254,11 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v49-whole-book-ocr-20261201','private-bookshelf-shell-v48-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v50-whole-book-ocr-20261201','private-bookshelf-shell-v49-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED/);
-  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v49-whole-book-ocr-20261201','private-bookshelf-shell-v47-whole-book-ocr-20261201'));
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v50-whole-book-ocr-20261201','private-bookshelf-shell-v48-whole-book-ocr-20261201'));
+  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED/);
+  fs.writeFileSync(worker,activeWorker.replace('private-bookshelf-shell-v50-whole-book-ocr-20261201','private-bookshelf-shell-v47-whole-book-ocr-20261201'));
   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });

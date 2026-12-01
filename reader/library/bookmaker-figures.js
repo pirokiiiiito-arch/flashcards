@@ -1,59 +1,130 @@
-// Compatibility for the signed BookMaker edition that exported numbered
-// illustration sheets as ordinary text followed by an uncaptioned crop.
+// Restore readable captions in older authenticated BookMaker exports. Printing
+// order is never inferred from OCR item numbers or from the text of a label.
 (function (root) {
   'use strict';
 
-  function prepareSourceSheets(book) {
-    const sourceSpans = new Map(), removed = new Set();
+  function prepareCaptions(book, legacy) {
+    const linesByFigure = new Map();
     const segmenter = typeof Intl.Segmenter === 'function'
       ? new Intl.Segmenter('ja', {granularity:'grapheme'}) : null;
-    const length = text => segmenter
-      ? Array.from(segmenter.segment(text)).length : Array.from(text).length;
-
-    for (let scan = 15; scan <= 20; scan++) {
-      const rows = book.entries.filter(row => row.scan === scan);
-      const figure = rows.at(-1), original = book.originals.find(row => row.scan === scan);
-      if (!original?.src || figure?.kind !== 'image' || !figure.src || figure.caption !== '' ||
-          figure.captionRows?.length || figure.sourceScans?.length !== 1 || figure.sourceScans[0] !== scan) continue;
-      const first = rows.findIndex(row => row.type === 'body');
-      if (first < 1 || rows.slice(0, first).some(row => row.type !== 'heading')) continue;
-      const labels = rows.slice(first, -1);
-      if (!labels.length || labels.some(row => row.kind !== 'text' || row.type !== 'body' ||
-          !row.text || row.joinPrevious || row.ruby?.length || row.printedRuby?.length || row.draftRuby?.length)) continue;
-
-      // This export lacks the column coordinates and wrapped-line links needed
-      // to reflow the printed table. Keep the OCR in the comparison view and
-      // use the intact original as the single reading page.
-      figure.originalScan = scan;
-      figure.captionRows = labels;
-      let span = 1; // the trailing image's original position
-      for (const row of labels) {
-        span += length(row.text);
-        removed.add(row);
+    const units = value => segmenter
+      ? Array.from(segmenter.segment(value), item => item.segment) : Array.from(value);
+    function displayText(row) {
+      // One source-checked subtitle glyph in the signed legacy edition.
+      if (legacy && row.scan === 20 && row.id === 'p00020-l002' &&
+          row.type === 'heading' && row.text.length === 14 && row.text[3] === 'パ') {
+        return row.text.slice(0,3) + 'バ' + row.text.slice(4);
       }
-      sourceSpans.set(figure.id, span);
+      return row.text;
     }
-    book.entries = book.entries.filter(row => !removed.has(row));
-    // Both typesetters must account for the same source range. Old bookmarks
-    // inside a sheet resolve to its single page; points beyond it do not move.
-    return figure => sourceSpans.get(figure.id) ?? Math.max(1, figure.units.length);
+
+    const sheets = new Map(), removed = new Set();
+    for (const row of book.entries) {
+      if (row.kind !== 'image') continue;
+      if (legacy ? (row.scan >= 15 && row.scan <= 20) :
+          (book.sourceLayoutVersion === 1 && Array.isArray(row.sourceLayoutRows))) {
+        sheets.set(row.scan, []);
+      }
+    }
+    for (const row of book.entries) sheets.get(row.scan)?.push(row);
+
+    for (const [scan, rows] of sheets) {
+      const figure = rows.at(-1);
+      if (figure.kind !== 'image' || (!figure.src && figure.originalScan !== scan) ||
+          rows.slice(0,-1).some(row => row.kind !== 'text') ||
+          figure.sourceScans?.length !== 1 || figure.sourceScans[0] !== scan) continue;
+
+      const headings = rows.slice(0, -1).filter(row => row.type === 'heading');
+      let printed, groupedHeadings;
+      if (legacy) {
+        const labels = rows.slice(headings.length, -1);
+        if (figure.caption !== '' || figure.captionRows?.length || !labels.length ||
+            headings.some((row,i) => rows[i] !== row) ||
+            labels.some(row => row.type !== 'body' || row.joinPrevious)) continue;
+        printed = labels;
+        groupedHeadings = headings;
+      } else {
+        if (rows.length !== headings.length + 1 || !Array.isArray(figure.sourceLayoutRows)) continue;
+        printed = figure.sourceLayoutRows.filter(row => row.kind === 'text');
+        // A local title immediately followed by a same-level parenthesized
+        // subtitle belongs to the plate. Leave unqualified chapter heads alone.
+        groupedHeadings = headings.length === 2 && headings[0].level === headings[1].level &&
+          /^[（(].*[）)]$/u.test(headings[1].text.trim()) ? headings : [];
+      }
+
+      const prefix = [...groupedHeadings, ...printed];
+      const nativeCaption = figure.caption || '';
+      if ((!prefix.length && !nativeCaption) || prefix.some(row => !row.text)) continue;
+      const runs = [], ruby = [];
+      let count = 0, points = 0;
+      for (const row of prefix) {
+        runs.push({start:count, heading:row.type === 'heading' ? row.level || 2 : 0});
+        for (const span of row.printedRuby || row.ruby || []) {
+          ruby.push({...span, start:points + span.start, end:points + span.end});
+        }
+        count += units(row.text).length;
+        points += Array.from(row.text).length;
+      }
+      if (nativeCaption) runs.push({start:count, native:true});
+      for (const span of figure.captionRuby || []) {
+        ruby.push({...span, start:points + span.start, end:points + span.end});
+      }
+      // Keep the old grapheme coordinates. Row breaks are painted from the
+      // ledger; a trailing newline occupies the old captionless image's point.
+      const joined = prefix.map(displayText).join('') + (nativeCaption || '\n');
+      if (units(joined).length !== count + Math.max(1, units(nativeCaption).length)) continue;
+      figure.caption = joined;
+      figure.captionRows = [...prefix, ...(figure.captionRows || [])];
+      figure.captionRuby = ruby;
+      figure.title = (figure.title || '図版 ' + scan) + '（読取順未確認）';
+      delete figure.sourceLayoutRows;
+      linesByFigure.set(figure.id, runs);
+      for (const row of groupedHeadings) removed.add(row);
+      if (legacy) for (const row of printed) removed.add(row);
+    }
+    if (removed.size) book.entries = book.entries.filter(row => !removed.has(row));
+
+    // Used by both the hidden measurer and the live pane. The standard
+    // caption routine still draws ruby and the reader still owns pagination.
+    return function paint(el, figure, start, text, write, nativePaint) {
+      const runs = linesByFigure.get(figure.id);
+      if (!runs) return false;
+      const chars = units(text), end = start + chars.length;
+      const fragment = document.createDocumentFragment();
+      let written = false;
+      for (let i = 0; i < runs.length; i++) {
+        const run = runs[i], from = Math.max(start, run.start);
+        const to = Math.min(end, runs[i + 1]?.start ?? end);
+        if (to <= from) continue;
+        const node = document.createElement(run.heading ? 'strong' : 'span');
+        if (run.heading) {
+          node.setAttribute('role','heading');
+          node.setAttribute('aria-level',String(run.heading));
+        }
+        nativePaint(node, figure, from, chars.slice(from-start,to-start).join(''), write);
+        node.style.whiteSpace = run.native ? 'pre-line' : 'normal';
+        if (written) fragment.append(document.createElement('br'));
+        fragment.append(node);
+        written = true;
+      }
+      el.replaceChildren(fragment);
+      return true;
+    };
   }
 
   function apply(markup, sha256) {
-    if (sha256 !== 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2') return markup;
-    const start = markup.lastIndexOf('window.BookLayout = (() => {');
-    if (start < 0 || markup.lastIndexOf('const figureSourceSpan = ', start) >= 0) return markup;
-    let tail = markup.slice(start);
-    const barePage = "if(!f.units.length)return [{kind:'image',figure:i,caption:'',start,end:start+1,subpage:1,scan:f.scan}];";
-    const groupSpan = 'Math.max(1, figures[item.figure].units.length)';
-    if (!tail.includes(barePage)) return markup;
-    if (tail.includes('const largePages=')) {
-      if (!tail.includes(groupSpan)) return markup;
-      tail = tail.replace(groupSpan, 'figureSourceSpan(figures[item.figure])');
-    }
-    tail = tail.replace(barePage, barePage.replace('end:start+1', 'end:start+figureSourceSpan(f)'));
-    return markup.slice(0, start) + 'const figureSourceSpan = (' + prepareSourceSheets +
-      ')(window.READER_BOOK);\n' + tail;
+    const legacy = sha256 === 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2';
+    const hook = 'window.BookLayout = (() => {', start = markup.lastIndexOf(hook);
+    if (start < 0 || markup.lastIndexOf('const paintSheetCaption = ', start) >= 0) return markup;
+    const tail = markup.slice(start);
+    const signature = 'function caption(el, figure, start, text, write) {';
+    if (!tail.includes(signature) || (!legacy && !(tail.includes('BookLayout.useSourceLayout(f,entry);') &&
+        tail.includes("figure.caption = '';\n    figure.units.length = span;")))) return markup;
+    const init = 'const paintSheetCaption = (' + prepareCaptions + ')(window.READER_BOOK,' + legacy + ');\n';
+    return markup.slice(0,start) + init + tail.replace(signature, signature +
+      '\n    if (!paintSheetCaption(el, figure, start, text, write, paintNativeCaption))' +
+      ' paintNativeCaption(el, figure, start, text, write);\n  }\n  ' +
+      signature.replace('function caption(', 'function paintNativeCaption('));
   }
 
   const api = {apply};

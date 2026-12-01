@@ -4,62 +4,125 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {apply} = require('../reader/library/bookmaker-figures.js');
 const edition = 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2';
-const eager = `window.BookLayout = (() => {
-  const figures = window.READER_BOOK.entries.filter(row => row.kind==='image').map(row => ({...row, units:[...row.caption]}));
-  function paginateOneFigure(i,start){
-    const f=figures[i];
-    if(!f.units.length)return [{kind:'image',figure:i,caption:'',start,end:start+1,subpage:1,scan:f.scan}];
-    return [{kind:'image',figure:i,caption:f.caption,start,end:start+f.units.length,subpage:1,scan:f.scan}];
-  }
-  return {paginateOneFigure,figures};
+const engine = `window.BookLayout = (() => {
+  function caption(el, figure, start, text, write) { el.textContent = text; }
+  return {caption};
 })();`;
-const cooperative = eager + `
-const largePages=true;
-const figures=window.BookLayout.figures;
-window.groupSpan = item => Math.max(1, figures[item.figure].units.length);`;
-
-function fixture(markup) {
-  const labels = ['01 水辺', '05 橋', '02 丘𠮷', 'み\u3099ち', '06 木'];
-  const entries = [
-    {kind:'text',type:'heading',scan:16,text:'公園'},
-    ...labels.map((text,order)=>({kind:'text',type:'body',scan:16,order,text})),
-    {kind:'image',id:'map',scan:16,src:'crop',caption:'',sourceScans:[16]},
-    {kind:'image',id:'tower',scan:17,src:'tower',caption:'既存の図説',sourceScans:[17]}
-  ];
-  const book = {entries,originals:[{scan:16,src:'page'}]};
-  const window = {READER_BOOK:book};
-  vm.runInNewContext(apply(markup,edition), {window,Intl});
-  return {labels, entries:book.entries, ...window.BookLayout, groupSpan:window.groupSpan};
+const v17 = engine + `
+// V17 engine signatures are required in addition to the book-data marker.
+function useSourceLayout(figure,entry,span) {
+    figure.caption = '';
+    figure.units.length = span;
 }
-
-for (const [name,markup] of [['eager',eager],['cooperative',cooperative]]) {
-  test(name + ' pagination keeps one printed sheet and the original bookmark span', () => {
-    const {labels,entries,paginateOneFigure,groupSpan} = fixture(markup);
-    assert.deepEqual(Array.from(entries,row=>row.type||row.kind),['heading','image','image']);
-    const figure = entries[1];
-    assert.equal(figure.originalScan,16);
-    assert.equal(figure.caption,'');
-    assert.deepEqual(Array.from(figure.captionRows,row=>row.text),labels);
-    assert.deepEqual(Array.from(figure.captionRows,row=>row.order),[0,1,2,3,4]);
-    const nextPoint = 100 + 1 + labels.reduce((total,text) =>
-      total + Array.from(new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(text)).length, 0);
-    const pages = paginateOneFigure(0,100);
-    assert.equal(pages.length,1);
-    assert.equal(pages[0].end,nextPoint);
-    assert.equal(pages[0].caption,'');
-    assert.equal(paginateOneFigure(1,nextPoint)[0].caption,'既存の図説');
-    if (groupSpan) {
-      assert.equal(groupSpan({figure:0}),nextPoint-100);
-      assert.equal(groupSpan({figure:1}),5);
+function prepare(f,entry){BookLayout.useSourceLayout(f,entry);}
+`;
+function node(tagName) {
+  return {
+    tagName, children:[], style:{}, attributes:{},
+    setAttribute(key,value) {this.attributes[key]=value;},
+    append(...parts) {this.children.push(...parts);},
+    replaceChildren(fragment) {this.children=fragment.children;}
+  };
+}
+const document = {createElement:node, createDocumentFragment:()=>node('fragment')};
+function heading(text,i) {
+  return {kind:'text',type:'heading',level:2,text,id:'h'+i,order:i,scan:16};
+}
+function fixture(version, source, {singleHead=false, prebound=false}={}) {
+  const heads = [heading('庭園',0)];
+  if (!singleHead) heads.push(heading('（東側）',1));
+  const rows = ['01 池', '05 橋𠮷', '02 み\u3099ち', '高台'].map((text,i)=>
+    ({kind:'text',type:'body',scan:16,order:i+2,text}));
+  const cut = {kind:'image',id:'park',scan:16,src:'crop',caption:'',title:'図版 16',sourceScans:[16]};
+  const next = {kind:'image',id:'museum',scan:17,src:'museum',caption:'通常の説明',sourceScans:[17]};
+  const legacy = version === 'legacy';
+  if (!legacy) {
+    if (prebound) {
+      cut.sourceLayoutRows=[];
+      cut.captionRows=rows.map(row=>({...row, type:'caption'}));
+      cut.caption=rows.map(r=>r.text).join('\n');
+      cut.numberedLegend=true;
+    } else {
+      cut.sourceLayoutRows=[{kind:'break'},...rows];
     }
+  }
+  const book = {originals:[{scan:16,src:'original'}],entries:[{kind:'break'}, ...heads,
+    ...(legacy ? rows : []), cut, {kind:'break'}, next]};
+  if (!legacy) book.sourceLayoutVersion=1;
+  const window={READER_BOOK:book};
+  vm.runInNewContext(apply(source,legacy ? edition : 'verified-v17'),{window,Intl,document});
+  return {heads,rows,book,plate:cut,next,paint:window.BookLayout.caption};
+}
+function printableCount(text){
+  return Array.from(new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(text)).length;
+}
+for (const [label,version,source,prebound] of [
+  ['legacy mixed sheet','legacy',engine,false],
+  ['v17 unopened saved body rows','v17',v17,false],
+  ['v17 previously linked rows','v17',v17,true]
+]) {
+  test(label+' reads headings and text in one native figure flow at stable offsets',()=>{
+    const {heads,rows,book,plate,next,paint}=fixture(version,source,{prebound});
+    assert.equal(plate.src,'crop');
+    assert.equal(plate.originalScan,undefined);
+    assert.equal(plate.sourceLayoutRows,undefined);
+    assert.equal(book.originals[0].src,'original');
+    assert.equal(book.entries.filter(e=>e.kind==='text').length,0);
+    assert.equal(plate.title,'図版 16（読取順未確認）');
+    const body=rows.map(r=>r.text).join(prebound?'\n':'')+(prebound?'':'\n');
+    const headingText=heads.map(r=>r.text).join('');
+    assert.equal(plate.caption,headingText+body);
+    assert.deepEqual(Array.from(plate.captionRows,r=>r.text),[...heads,...rows].map(r=>r.text));
+    assert.equal(printableCount(plate.caption),printableCount(headingText)+printableCount(body));
+    const el=node('div');
+    paint(el,plate,0,plate.caption);
+    assert.equal(el.children[0].tagName,'strong');
+    assert.equal(el.children[0].attributes.role,'heading');
+    assert.equal(el.children[0].textContent,'庭園');
+    assert.equal(el.children[2].textContent,'（東側）');
+    assert.equal(el.children.filter(n=>n.tagName==='strong').length,2);
+    assert.equal(el.children.filter(n=>n.tagName!=='br').map(n=>n.textContent).join(''),plate.caption);
+    paint(el,plate,printableCount(headingText)+1,body.slice(1,4));
+    assert.equal(el.children[0].tagName,'span');
+    assert.equal(el.children[0].textContent,body.slice(1,4));
+    paint(el,next,0,next.caption);
+    assert.equal(el.textContent,'通常の説明');
+    assert.equal(next.title,undefined);
   });
 }
-
-test('only the exact edition and supported engine are adapted, once', () => {
-  assert.equal(apply(eager,'other'),eager);
-  const prepared = apply(cooperative,edition);
-  assert.equal(apply(prepared,edition),prepared);
-  assert.equal(apply('<p>Other layout</p>',edition),'<p>Other layout</p>');
-  const different = cooperative.replace('Math.max(1, figures[item.figure].units.length)','1');
-  assert.equal(apply(different,edition),different);
+test('does not pull ordinary unqualified v17 chapter headings into the figure',()=>{
+  const {book,plate}=fixture('v17',v17,{singleHead:true});
+  assert.equal(book.entries.filter(row=>row.type==='heading').length,1);
+  assert.equal(plate.caption.startsWith('庭園'),false);
+});
+test('a source-checked heading glyph changes only on the matching signed sheet, with raw comparison intact',()=>{
+  const raw = '(庭のパ' + 'あ'.repeat(9) + ')';
+  const corrected = raw.slice(0,3) + 'バ' + raw.slice(4);
+  function displayed(scan,id,version) {
+    const title = {...heading('庭園',0),scan};
+    const subtitle = {...heading(raw,1),scan,id};
+    const body = {kind:'text',type:'body',scan,text:'池'};
+    const figure = {kind:'image',id:'plate',scan,src:'crop',sourceScans:[scan],caption:''};
+    const legacy = version === 'legacy';
+    if (!legacy) figure.sourceLayoutRows=[body];
+    const book = {entries:[title,subtitle,...(legacy ? [body] : []),figure]};
+    if (!legacy) book.sourceLayoutVersion=1;
+    vm.runInNewContext(apply(legacy ? engine : v17,legacy ? edition : 'v17'),{window:{READER_BOOK:book},Intl,document});
+    assert.equal(figure.captionRows[1].text,raw);
+    return figure.caption.slice(title.text.length,title.text.length+raw.length);
+  }
+  assert.equal(displayed(20,'p00020-l002','legacy'),corrected);
+  assert.equal(displayed(19,'p00020-l002','legacy'),raw);
+  assert.equal(displayed(20,'p00020-l003','legacy'),raw);
+  assert.equal(displayed(20,'p00020-l002','v17'),raw);
+});
+test('only applies to the authenticated legacy edition or exact v17 engine, once',()=>{
+  assert.equal(apply(engine,'other'),engine);
+  assert.equal(apply('<p>other reader</p>',edition),'<p>other reader</p>');
+  const later = v17.replace("figure.units.length = span;","figure.units = [];");
+  assert.equal(apply(later,'later'),later);
+  for (const [source,hash] of [[engine,edition],[v17,'signed']]) {
+    const corrected=apply(source,hash);
+    assert.equal(apply(corrected,hash),corrected);
+  }
 });
