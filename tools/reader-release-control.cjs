@@ -388,7 +388,7 @@ function admittedBookshelfNavUI(root,policy){
  // Each shell revision admits one exact combination of reader, cache and
  // caption runtime. An older review may still verify its own original host.
  const shelfWorker=fs.readFileSync(safe(root,'reader/library/sw.js'),'utf8');
- const verifiedCover=shelfWorker.includes("const CACHE='private-bookshelf-shell-v53-verified-cover-20261202';");
+ const verifiedCover=shelfWorker.includes("const CACHE='private-bookshelf-shell-v53-whole-book-ocr-20261201';");
  const reviewedFlow=verifiedCover||shelfWorker.includes("const CACHE='private-bookshelf-shell-v52-whole-book-ocr-20261201';");
  const reviewedBody=reviewedFlow||shelfWorker.includes("const CACHE='private-bookshelf-shell-v51-whole-book-ocr-20261201';");
  const readableSheets=reviewedBody||shelfWorker.includes("const CACHE='private-bookshelf-shell-v50-whole-book-ocr-20261201';");
@@ -519,7 +519,7 @@ function admittedBookshelfNavUI(root,policy){
    fastResume?'3f8fb3da5047196edde780716ae0381a00c9bf74':poetryRubyFit?'87c1cb57df4c4be1d590be81406aca4f14c45c4e':
    editorialCounterFit?'e84245ac9374ba9987da1a68057e2c8cc4a75494':'e130064400531605a4d4ef8aebeda68d5204aebf'}:SAVED_EDITION_UI_GIT_BLOBS;
  const sortPins=inlineNoteFit?{...WHOLE_BOOK_OCR_UI_GIT_BLOBS,
-  'reader/library/sw.js':verifiedCover?'8fd63dcde8fa94dbebc2de2c0e1ded516188ec54':reviewedFlow?'6ab8a384248d02ddccd217ab7b4593cbd6d3e56e':reviewedBody?'4f46ded9f95960e4bcfd957895dcf3be5107d22f':readableSheets?'93870a93338baaa7fc6a350dbaa31da01c33bf32':sourceOrder?'7fec7ea8170bc47d130093feed73d2e4b3157453':figureCaptions?'b757dfd47dc467209ce0039bb2f782c1df0c9fd6':deferredLayout?'1cb36996e90c05d69ee2f993ce9d1798d17d194e':chunkedArchive?'2ade3c0b3e5630e2f9c14793808d685a4c32e21e':largeArchive?'41580bc0875a38398498178f1122e92e28288dab':contentsFit?'8c2fa2d72cf74a7571c99e799d008e4ebc32f51f':titlePageFit?'45a189a45aa46635b1c5eee45c38ed1052e939ad':'b5f6618e3af90403e248987dc03149e964723333'}:wholeBookOCR?WHOLE_BOOK_OCR_UI_GIT_BLOBS:editShelfFit?BOOKSHELF_EDIT_UI_GIT_BLOBS:savedEditionFit?savedEditionPins:textCoversFit?BOOKSHELF_TEXT_COVER_UI_GIT_BLOBS:captionFit?{...BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS,
+  'reader/library/sw.js':verifiedCover?'1a8a0cc65f42ebebdded2fa9a7cc5199a9f6ee79':reviewedFlow?'6ab8a384248d02ddccd217ab7b4593cbd6d3e56e':reviewedBody?'4f46ded9f95960e4bcfd957895dcf3be5107d22f':readableSheets?'93870a93338baaa7fc6a350dbaa31da01c33bf32':sourceOrder?'7fec7ea8170bc47d130093feed73d2e4b3157453':figureCaptions?'b757dfd47dc467209ce0039bb2f782c1df0c9fd6':deferredLayout?'1cb36996e90c05d69ee2f993ce9d1798d17d194e':chunkedArchive?'2ade3c0b3e5630e2f9c14793808d685a4c32e21e':largeArchive?'41580bc0875a38398498178f1122e92e28288dab':contentsFit?'8c2fa2d72cf74a7571c99e799d008e4ebc32f51f':titlePageFit?'45a189a45aa46635b1c5eee45c38ed1052e939ad':'b5f6618e3af90403e248987dc03149e964723333'}:wholeBookOCR?WHOLE_BOOK_OCR_UI_GIT_BLOBS:editShelfFit?BOOKSHELF_EDIT_UI_GIT_BLOBS:savedEditionFit?savedEditionPins:textCoversFit?BOOKSHELF_TEXT_COVER_UI_GIT_BLOBS:captionFit?{...BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS,
   'reader/library/sw.js':'51eb5303c9949fa89baaa1eb27ce0207a18207cb'}:BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS;
  let sortChanged=0;
  for(const [f,pin] of Object.entries(sortPins)){
