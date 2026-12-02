@@ -136,6 +136,16 @@ module.exports = async function checkHistoryText(browser, referenceShell, fixtur
       await manual.setContent(candidate([{type:'heading',text:'章の指定',level:1}],false));
       await manual.locator('#text-flow h2').waitFor();
       assert.equal(await manual.evaluate(()=>getComputedStyle(document.querySelector('#text-flow h2')).fontSize),'28px');
+      // A saved edit overrides a stale inferred size in both the visible and measuring columns.
+      const edited={type:'heading',text:'章の指定',level:1,manualHeadingSize:true,printedHeadingStyle:'ordinary'};
+      await manual.setContent(candidate([edited],false));
+      await manual.locator('#text-flow h2[data-manual-heading-size]').waitFor();
+      assert.deepEqual(await manual.evaluate(()=>{
+        const visible=document.querySelector('#text-flow h2'), probe=visible.cloneNode(true);
+        document.querySelector('#measure-text').append(probe);
+        const sizes=[visible,probe].map(h=>[h.dataset.headingLevel,getComputedStyle(h).fontSize]);
+        probe.remove();return sizes;
+      }),[['1','28px'],['1','28px']]);
     } finally { await manual.close(); }
   } finally { await host.close(); }
 };

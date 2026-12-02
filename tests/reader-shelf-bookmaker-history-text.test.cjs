@@ -50,5 +50,5 @@ test('a name carries onto the next page without dropping a grapheme, including a
 test('registered history headings keep their semantic level and common reference size',()=>{
   const root=process.env.READER_AUDIT_ROOT || path.join(__dirname,'..');
   const css=fs.readFileSync(path.join(root,'reader/library/bookmaker-history-body.css'),'utf8');
-  assert.match(css,/\.text-flow \.section-heading\[data-heading-level\]\s*\{\s*font-size:\s*1\.12em;\s*\}/);
+  assert.match(css,/\.text-flow \.section-heading\[data-template-heading-size\]:not\(\[data-manual-heading-size\], \[data-printed-running-heading\]\)\s*\{\s*font-size:\s*1\.12em;\s*\}/);
 });

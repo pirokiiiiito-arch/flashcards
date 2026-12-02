@@ -74,9 +74,9 @@ body {
   .sheet:has(.text-flow:not([hidden])) { padding: 6px 9px; }
 }
 
-/* Printed hierarchy is recorded on each heading. The history reading profile
-   uses one heading size in both the visible and the measuring columns. */
-.text-flow .section-heading[data-heading-level] { font-size: 1.12em; }
+/* Shared type size applies to inferred headings in the visible and measuring columns.
+   The book's level styles supply an explicitly selected chapter or subheading size. */
+.text-flow .section-heading[data-template-heading-size]:not([data-manual-heading-size], [data-printed-running-heading]) { font-size: 1.12em; }
 .text-flow .section-heading[data-printed-running-heading] {
   font-size: .86em;
   color: var(--muted);

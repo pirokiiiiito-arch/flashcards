@@ -9,7 +9,7 @@
     const layout = markup.lastIndexOf('\nwindow.BookLayout = (() => {', engine);
     if (engine < 0 || layout < 0) return markup;
     const heading = '      el.dataset.headingLevel = row.level;';
-    const size = "\n      if (row.printedHeadingStyle === 'ordinary' || row.printedFlow === 'heading-size' || row.printedFlow === 'heading') el.style.fontSize = '1.12em';";
+    const size = "\n      if (row.manualHeadingSize === true || row.manual === true) el.dataset.manualHeadingSize = 'true'; else if (row.printedHeadingStyle === 'ordinary' || row.printedFlow === 'heading-size' || row.printedFlow === 'heading') el.dataset.templateHeadingSize = 'true';";
     const partNode = "const el=document.createElement(p.type==='heading'?'h2':'span');";
     const write = 'if(!window.BookLayout.decorate(el,p,setVerticalText))setVerticalText(el,p.text,p);return el;';
     const normalize = 'const display=verticalReaderSymbols.displayText(block.text);';

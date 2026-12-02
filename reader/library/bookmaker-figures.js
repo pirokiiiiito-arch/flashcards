@@ -1953,7 +1953,7 @@
         reader=reader.replace(lazy,'const lookup=shownPage ? point : bookmakerColumnPositions(null,flow,blocks,figures,bookmakerColumns,point,bookmakerTablePositions,bookmakerTables);\n' +
           lazy.replace('g.end > point','g.end > lookup'));
       }
-      reader = reader.replace(heading, heading + '\n      if(row.printedRunningHeading){el.dataset.printedRunningHeading="true";el.setAttribute("role","note");el.setAttribute("aria-label","原本の柱");}\n      bookmakerLegacyText.correctHeading(row, p);')
+      reader = reader.replace(heading, heading + '\n      if(!row.manual && !row.manualHeadingSize && !row.printedRunningHeading)el.dataset.templateHeadingSize="true";\n      if(row.printedRunningHeading){el.dataset.printedRunningHeading="true";el.setAttribute("role","note");el.setAttribute("aria-label","原本の柱");}\n      bookmakerLegacyText.correctHeading(row, p);')
         .replace(paragraph, paragraph + "\n      if (bookmakerLegacyText.unindented.has(row)) el.classList.add('continued');")
         .replaceAll(join, 'sourceJoined:!bookmakerLegacyText.separate.has(b)&&(b.joinPrevious===true||bookmakerLegacyText.continuations.has(b))');
       reader = applySourcePositions(reader);
