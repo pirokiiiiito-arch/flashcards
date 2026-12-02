@@ -41,7 +41,7 @@ function harness(capacity=20,bitmap,noHistoryStyle=false) {
   const ids=new Map(),styledWords=[];
   function element() {
     const classes=new Set();
-    return {children:[],dataset:{},style:{},hidden:false,parentElement:{scrollLeft:0},
+    return {children:[],dataset:{},attributes:{},setAttribute(name,value){this.attributes[name]=value;},style:{},hidden:false,parentElement:{scrollLeft:0},
       set textContent(value){
         this.children=[];
         this.textNode={data:value,parentElement:this,
@@ -579,3 +579,88 @@ for(const canonical of [false,true]){
     if(canonical)assert.ok(readings.includes('はくばい'));
   });
 }
+
+for(const canonical of [false,true]){
+  test('verified figure rows keep wrapped captions, separators, ruby and original positions: '+(canonical?'canonical':'native'),()=>{
+    const {install,installCanonical,split,document}=harness(10);
+    const scan=7,raw=['庭　の  花','を見た。','01梅','02:桜','03竹'];
+    const caption=raw.join('\n')+'\n',rows=[];
+    let offset=0;
+    for(const [i,text] of raw.entries()){
+      const end=offset+split(text).length;
+      rows.push({id:'r'+i,kind:'text',type:'body',scan,text,sourceCaptionSpan:[offset,end,end+1],sourceCaptionJoin:i===1});
+      offset=end+1;
+    }
+    rows[1].ruby=[{start:1,end:2,reading:'み'}];
+    const origRuby=Object.freeze([{start:0,end:1,reading:'にわ'}]);
+    const entry={kind:'image',id:'garden',scan,figureKind:'図版',caption,captionRuby:origRuby,
+      captionRows:[{kind:'text',type:'body',scan,text:raw[0]}],sourceTableRows:rows};
+    const f={id:entry.id,scan,title:'静かな庭',alt:'庭園図',source:'original-crop',caption,units:[...split(caption),'']};
+    const book={kind:'mixed',entries:[entry],originals:[{scan,src:'original-sheet'}]};
+    const readings=[];
+    const write=(el,value,part)=>{el.textContent=value;readings.push(...part.ruby.map(r=>r.reading));};
+    const card=canonical?installCanonical(book,[f],split,x=>x,write,row=>row.ruby):
+      install(book,[f],split,x=>x,write);
+    const start=37,pages=card.paginate(0,start),visible=[],ranges=[];
+    const pieces=pages.flatMap(p=>p.figurePieces);
+    assert.equal(pieces.length,raw.length);
+    assert.equal(pieces[1].join,true);
+    assert.deepEqual(Array.from(pieces,p=>p.text),raw);
+    for(const [i,p] of pages.entries()){
+      card.show(p);
+      const view=document.getElementById('figure-stage').children[0];
+      assert.equal(view.children[0].children[0].textContent,'図版 ＋ 説明｜原本7枚目');
+      assert.equal(view.children[0].children[1].textContent,'静かな庭');
+      assert.equal(view.children[1].hidden,false);
+      assert.equal(view.children[3].children[0].children[0].textContent,'この図の説明');
+      visible.push(document.getElementById('figure-caption').textContent);
+      for(const [a,b] of p.figureSourceRanges){
+        for(let k=a;k<b;k++){
+          if(canonical){
+            assert.equal(card.pageForPoint(pages,k),i);
+            assert.equal(card.pointForPage(p,k),k);
+          }
+          ranges.push(k);
+        }
+      }
+    }
+    assert.equal(visible.join(''),'庭　の  花を見た。01　梅02:桜03　竹');
+    assert.equal(card.tableOriginal(f),'original-sheet');
+    assert.equal(f.caption,caption);
+    assert.equal(pages.at(-1).end,start+f.units.length);
+    assert.deepEqual(ranges,Array.from({length:f.units.length},(_,i)=>start+i));
+    if(canonical) assert.ok(['にわ','み'].every(r=>readings.includes(r)));
+  });
+
+  test('conflicting or incomplete verified figure spans fall back to the saved caption: '+(canonical?'canonical':'native'),()=>{
+    const {install,installCanonical,split}=harness(16);
+    const scan=7,caption='古い庭の桜',rows=[{kind:'text',scan,text:'古い庭',sourceCaptionSpan:[0,3,4]},
+      {kind:'text',scan,text:'桜',sourceCaptionSpan:[4,5,5]}];
+    const entries=[rows,rows.slice(0,1)].map((sourceTableRows,i)=>({kind:'image',figureKind:'図版',scan,caption,id:'garden'+i,sourceTableRows}));
+    const figs=entries.map(e=>({id:e.id,scan,title:'園内',caption,units:split(caption),source:'existing-crop'}));
+    const card=canonical?installCanonical({entries},figs,split,s=>s,()=>{},()=>[]):install({entries},figs,split,s=>s,()=>{});
+    for(const [i,f] of figs.entries()){
+      const pg=card.paginate(i,0);
+      assert.ok(pg.every(p=>!p.figurePieces));
+      assert.equal(pg.map(p=>p.displayCaption).join(''),caption);
+      assert.equal(card.tableOriginal(f),undefined);
+    }
+  });
+}
+
+test('preserves printed figure heading and context semantics at their original grapheme points',()=>{
+  const {installCanonical,split,document}=harness(35),scan=4;
+  const roles=['figureHeading','runningHeading','graphicText',undefined,undefined];
+  const raw=['01春の庭','02園内','03写真','04梅','05桜'];
+  const rows=raw.map((text,i)=>({kind:'text',type:i?'body':'heading',id:'r'+i,scan,text,level:3,sourceCaptionRole:roles[i]}));
+  const caption=raw.join(''),entry={kind:'image',id:'garden',scan,figureKind:'図版',caption,sourceTableRows:rows};
+  const f={...entry,title:'庭の記録',source:'garden-map',units:split(caption)};
+  const card=installCanonical({entries:[entry]},[f],split,s=>s,()=>{},()=>[]),pages=card.paginate(0,11);
+  assert.equal(pages.length,1);
+  card.show(pages[0]);
+  const box=document.getElementById('figure-caption');
+  const marked=box.children.filter(el=>el.attributes.role).map(el=>[el.textContent,el.attributes.role,el.attributes['aria-level']]);
+  assert.deepEqual(marked,[['01春の庭','heading','3'],['02園内','note',undefined],['03写真','note',undefined]]);
+  assert.equal(box.textContent,'01春の庭02園内03写真04　梅05　桜');
+  assert.equal(pages[0].end,11+f.units.length);
+});

@@ -73,3 +73,23 @@ body {
   .reader-footer { padding-bottom: calc(2px + env(safe-area-inset-bottom)); }
   .sheet:has(.text-flow:not([hidden])) { padding: 6px 9px; }
 }
+
+/* Printed hierarchy is recorded on each heading. The history reading profile
+   uses one heading size in both the visible and the measuring columns. */
+.text-flow .section-heading[data-heading-level] { font-size: 1.12em; }
+.text-flow .section-heading[data-printed-running-heading] {
+  font-size: .86em;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Visible text and the hidden paginator use the same source layout. */
+body.novel-reading .text-flow > .book-paragraph.novel-narration:not(.poetry-line):not(.printed-contents):not(.book-note) {
+  margin: 0 0 .72em !important;
+}
+body.novel-reading .text-flow > .book-paragraph.novel-narration::before {
+  content: none !important;
+}
+body.novel-reading .text-flow > .book-paragraph:is(.source-indented,.poetry-line,.novel-dialogue,.printed-separator) {
+  text-indent: 0 !important;
+}

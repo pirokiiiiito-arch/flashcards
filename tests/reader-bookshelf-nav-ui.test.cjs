@@ -254,9 +254,12 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  const current='private-bookshelf-shell-v58-whole-book-ocr-20261201';
+  const current='private-bookshelf-shell-v59-whole-book-ocr-20261201';
   assert.ok(activeWorker.includes(current));
-  // Each historical shell requires its own approved reading host.
+  // The V58 and V59 require their matching reading hosts.
+  fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v58-whole-book-ocr-20261201'));
+  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
+  // Earlier shells require their own approved reading hosts.
   for(const version of [57,56,55,54,53,52,51,50,49,47]){
    fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
    assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);

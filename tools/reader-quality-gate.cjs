@@ -44,6 +44,18 @@ const SAVED_EDITION_HOST_BLOB='9a9450d58f7427459a403d9e23c09ad047ae1723';
 const MANIFEST_ORIGINALS_HOST_BLOB='f83259c8f29cfbc7ddc8bd55c4ea912b09d1dac4';
 const COMPACT_ORIGINALS_HOST_BLOB='a83aadec3e9addb000003da07d5b988e557c18cf';
 function priorNativeInputReader(data,root=ROOT){
+  if(blobSHA(data)==='8befc824182e292c9e3d95a2861834aabdb3cb9e') {
+    const source=data.toString('utf8');
+    const start=source.indexOf('function keepBookmakerHeadingWithProse(markup){');
+    const end=source.indexOf('async function loadBook(file,shouldSave=true){',start);
+    const first=source.indexOf('    if(fastReader)markup=fastReader.prepare(markup,m.sha256);',end);
+    const last=source.indexOf('    document.write(markup);',first);
+    if(start<0||end<start||first<end||last<first)throw Error('BOOKMAKER_HEADING_HOST_REVERSE_CHECK_FAILED');
+    data=Buffer.from(source.slice(0,start)+source.slice(end,first)+
+      '    document.write(fastReader ? fastReader.prepare(markup,m.sha256) : markup);'+
+      source.slice(last+'    document.write(markup);'.length));
+    if(blobSHA(data)!==SHARED_FIGURE_HOST_BLOB)throw Error('BOOKMAKER_HEADING_HOST_REVERSE_CHECK_FAILED');
+  }
   if(blobSHA(data)===SHARED_FIGURE_HOST_BLOB){
     const prior=data.toString('utf8')
       .replace("    }else if(m.template_profile==='novel' && m.originalImageHandling==='blob-v1' &&\n             markup.includes('<meta name=\"bookmaker-figure-layout\" content=\"1\">')){\n     markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;\n","");

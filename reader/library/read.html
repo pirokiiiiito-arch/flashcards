@@ -1388,6 +1388,24 @@ function useEditorialWholeBookCounter(scanTotal){
  },true);
 }
 
+function keepBookmakerHeadingWithProse(markup){
+ const engine=Math.max(markup.lastIndexOf('/* Novel-only engine fork of WH1 standard reader v2'),
+                       markup.lastIndexOf('/* Poetry variant of the v2 vertical reader'));
+ if(engine<0)return markup;
+ const tail=markup.slice(engine), start=tail.indexOf('function paginateBlocks(group,start){');
+ const end=tail.indexOf('function captionFits(',start);
+ if(start<0||end<start)return markup;
+ const guard='   if(current.length&&fitsParts([],whole)){\n    flush();continue;\n   }';
+ const paragraph=tail.slice(start,end);
+ if(!paragraph.includes(guard))return markup;
+ const next=paragraph.replace(guard,"   const opensUnderHeading=b.type==='body' && current.length && current.every(p=>p.type==='heading');\n"+
+   "   if(current.length&&!opensUnderHeading&&fitsParts([],whole)){\n    flush();continue;\n   }");
+ // Saved measurement answers were calculated using the former sequence of checks.
+ const revised=(tail.slice(0,start)+next+tail.slice(end)).replace(
+  "const key = 'novel-layout-measurements-v1:' + edition;",
+  "const key = 'novel-layout-measurements-heading-v2:' + edition;");
+ return markup.slice(0,engine)+revised;
+}
 async function loadBook(file,shouldSave=true){
  setBusy('統合書籍の目録を確認しています…');
  try{
@@ -1467,7 +1485,16 @@ async function loadBook(file,shouldSave=true){
     if(contentsCSS && markup.includes('function paintContents(') && !markup.includes('id="bookmaker-contents-layout"')){
      markup=markup.replace('</head>',()=>'<style id="bookmaker-contents-layout">'+contentsCSS+'</style></head>');
     }
-    document.write(fastReader ? fastReader.prepare(markup,m.sha256) : markup);
+    if(fastReader)markup=fastReader.prepare(markup,m.sha256);
+    if(m.template_profile==='novel'&&m.originalImageHandling==='blob-v1'){
+     markup=keepBookmakerHeadingWithProse(markup);
+     if(markup.includes('id="bookmaker-profile-flow"')&&!markup.includes('id="bookmaker-profile-body"')&&
+        markup.includes('window.BookLayout = (() => {')){
+      const style=await fetch('./bookmaker-history-body.css').then(r=>r.ok?r.text():'').catch(()=>'');
+      if(style)markup=markup.replace('</head>',()=>'<style id="bookmaker-profile-body">'+style+'</style></head>');
+     }
+    }
+    document.write(markup);
    }
    document.close();
    return;

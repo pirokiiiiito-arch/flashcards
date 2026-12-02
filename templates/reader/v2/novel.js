@@ -658,7 +658,8 @@ function paginateBlocks(group,start){
    }
    // The new short paragraph may fit by itself. Do not manufacture a final
    // five-character page merely because it cannot fit beside prior blocks.
-   if(current.length&&fitsParts([],whole)){
+   const opensUnderHeading=b.type==='body' && current.length && current.every(p=>p.type==='heading');
+   if(current.length&&!opensUnderHeading&&fitsParts([],whole)){
     flush();continue;
    }
    // If there is no trustworthy break in the small remaining page area,

@@ -292,6 +292,12 @@ window.reader=Object.freeze({foo:0,
   assert.deepEqual([window.saved.scan,window.saved.point],[22,20]);
   vm.runInContext('persist(23)',ctx);
   assert.deepEqual([window.saved.scan,window.saved.point],[23,27]);
+  const shifted={kind:'text',scan:22,start:100,end:105,figureSourceRanges:[[400,402],[20,23]],
+    parts:[{sourceSpans:[{scan:22,sourceStart:0,sourceEnd:2},{scan:23,sourceStart:2,sourceEnd:5}]}]};
+  const resume=window.BookLayout.positionForPage(shifted,{point:21,scan:23});
+  assert.deepEqual([resume.scan,resume.point],[23,21]);
+  const previous=window.BookLayout.positionForPage(shifted,{point:21,scan:23},22);
+  assert.deepEqual([previous.scan,previous.point],[22,400]);
   window.jump(23);
   assert.deepEqual(seen,[0,23]);
   const list=node('div'),opened=[];
@@ -330,6 +336,16 @@ test('only applies to the authenticated legacy edition or exact v17 engine, once
     const corrected=apply(source,hash);
     assert.equal(apply(corrected,hash),corrected);
   }
+});
+
+test('printed lines of a two-column article reflow as eight paragraphs in the signed reader',()=>{
+  // Preserve the original physical lines for the source viewer and old bookmarks.
+  const entries=Array.from({length:36},(_,i)=>({kind:'text',type:'body',scan:27,
+    id:'p00027-l'+String(i+12).padStart(3,'0'),order:i+11,sourceRef:[27,i+11],text:'庭の草花。'}));
+  const {book,window}=readRows(entries);
+  const starts=book.entries.filter(row=>!window.nativeRow(row).sourceJoined).map(row=>row.id);
+  assert.deepEqual(starts.map(id=>Number(id.slice(-3))),[12,16,22,27,31,34,38,44]);
+  assert.deepEqual(book.entries,entries);
 });
 
 test('a side figure preserves a checked printed continuation and all preexisting source coordinates',()=>{
@@ -387,7 +403,8 @@ test('an authenticated table travels with its original crop while saved image an
   const entries=[title,one,two,prose,crop],book={entries:entries.slice()};
   const tables=bindSourceTables(book,[group]), moved=book.entries[1];
   assert.deepEqual(book.entries.map(r=>r.id),['head','garden','body']);
-  assert.deepEqual(moved.sourceTableRows,[one,two]);
+  assert.deepEqual(moved.sourceTableRows.map(({sourceCaptionSpan,...row})=>row),[one,two]);
+  assert.deepEqual(moved.sourceTableRows.map(r=>r.sourceCaptionSpan),[[0,2,2],[2,5,6]]);
   assert.equal(moved.caption,'青葉春の花\n');
   assert.deepEqual(moved.captionRuby,[{start:4,end:5,reading:'はな'}]);
   const blocks=[title,prose].map(r=>({units:Array.from(r.text)}));
@@ -414,4 +431,69 @@ test('native table opt-in translates an old bookmark before selecting a lazy gro
   assert.equal(apply(prepared,''),prepared);
   assert.equal(apply(hooks+group,''),hooks+group);
   assert.equal(apply(marker+group,''),marker+group);
+});
+
+test('one original image keeps both proven panels and existing captions with all original point owners',()=>{
+  const {bindSourceTables,locateTablePages}=require('../reader/library/bookmaker-figures.js');
+  const row=(id,text,order,scan=1)=>({id,kind:'text',type:'body',scan,order,text});
+  const figure={id:'garden',kind:'image',scan:1,caption:'雨\n雪',captionRows:[
+    {text:'雨',order:1,scan:1},{text:'雪',order:5,scan:1}],captionRuby:[{start:2,end:3,reading:'ゆき'}]};
+  const intro=row('intro','序。',0),a=row('a','花',2),prose=row('prose','散歩',3),b=row('b','葉',4);
+  const foreign={id:'map',kind:'image',scan:2,caption:''};
+  const book={entries:[intro,figure,a,foreign,prose,b]};
+  const groups=[{scan:1,figureId:'garden',rowIds:['a'],role:'caption'},{scan:1,figureId:'garden',rowIds:['b'],role:'caption'}];
+  const maps=bindSourceTables(book,groups);
+  assert.deepEqual(book.entries.map(r=>r.id),['intro','garden','map','prose']);
+  const display=book.entries[1];
+  assert.equal(display.figureKind,'図版');
+  assert.equal(display.caption,'雨\n花葉雪');
+  assert.equal(figure.caption,'雨\n雪');
+  assert.deepEqual(display.sourceTableRows.map(r=>r.sourceCaptionSpan),[[0,1,2],[2,3,3],[3,4,4],[4,5,5]]);
+  assert.deepEqual(display.captionRuby,[{start:4,end:5,reading:'ゆき'}]);
+  const blocks=[{units:[...intro.text]},{units:[...prose.text]}];
+  const figures=[{id:'garden',units:[...display.caption]},{id:'map',units:[]}];
+  const flow=[{kind:'text',block:0},{kind:'image',figure:0},{kind:'image',figure:1},{kind:'text',block:1}];
+  const oldAt=[0,1,2,3,5,9,4,6,7,8];
+  const pages=oldAt.map((_,i)=>({start:i,end:i+1}));
+  locateTablePages(pages,flow,blocks,figures,maps);
+  oldAt.forEach((old,i)=>{
+    assert.deepEqual(pages[i].figureSourceRanges||[[i,i+1]],[[old,old+1]]);
+    assert.equal(locateTablePages(null,flow,blocks,figures,maps,old),i);
+  });
+  const uncertain={entries:[intro,{...figure,caption:'霧'},a,foreign,prose,b]};
+  assert.equal(bindSourceTables(uncertain,groups).size,0);
+});
+
+test('only authenticated figure titles and running headers keep their ancillary role on the same original',()=>{
+  const {bindSourceTables}=require('../reader/library/bookmaker-figures.js');
+  const header={kind:'text',type:'heading',level:2,id:'h',sourceHeadingId:'h',scan:7,text:'春',order:0};
+  const graphic={kind:'text',type:'heading',level:1,id:'g',sourceHeadingId:'g',scan:7,text:'花壇',order:1};
+  const entry={kind:'image',id:'art',scan:7,caption:''};
+  const book={entries:[header,graphic,entry]};
+  bindSourceTables(book,[{scan:7,figureId:'art',role:'runningHeading',rowIds:['h']},
+    {scan:7,figureId:'art',role:'figureHeading',rowIds:['g']}]);
+  assert.deepEqual(book.entries[0].sourceTableRows.map(r=>[r.id,r.level,r.sourceCaptionRole]),
+    [['h',2,'runningHeading'],['g',1,'figureHeading']]);
+  const unrelated={entries:[{...header,sourceHeadingId:'different'},entry]};
+  bindSourceTables(unrelated,[{scan:7,figureId:'art',role:'runningHeading',rowIds:['h']}]);
+  assert.equal(unrelated.entries.length,2);
+});
+
+test('a registered duplicate retains both source coordinates and points at the matching printed caption',()=>{
+  const {bindSourceTables}=require('../reader/library/bookmaker-figures.js');
+  const caption={scan:5,order:3,type:'body',text:'芝生'};
+  const photo={id:'photo',kind:'image',scan:5,caption:caption.text,captionRows:[caption],deferUntilContinuation:true};
+  const row={id:'row',kind:'text',scan:5,type:'body',order:5,text:'芝生'};
+  const group={scan:5,figureId:'photo',rowIds:['row'],role:'captionDuplicate',captionIndex:0};
+  const book={entries:[photo,row]};
+  bindSourceTables(book,[group]);
+  assert.equal(book.entries.length,1);
+  assert.equal(book.entries[0].deferUntilContinuation,true);
+  assert.deepEqual(book.entries[0].sourceTableRows.map(r=>[r.sourceCaptionDuplicateOfOrder,r.sourceCaptionSpan]),
+    [[undefined,[0,2,2]],[3,[2,4,4]]]);
+  for(const changed of [{...group,captionIndex:2},{...group,scan:6}]){
+    const other={entries:[photo,row]};bindSourceTables(other,[changed]);assert.equal(other.entries.length,2);
+  }
+  const similar={entries:[photo,{...row,text:'芝地'}]};bindSourceTables(similar,[group]);
+  assert.equal(similar.entries.length,2);
 });

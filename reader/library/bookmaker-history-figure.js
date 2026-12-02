@@ -354,18 +354,30 @@ ${figureBody} #page-minor{font-size:10px}
     return book.kind==='image' ? book.figures||[] : (book.entries||[]).filter(row=>row.kind==='image');
   }
 
-  // A recorded table preserves its source cells as physical rows. Its caption
-  // carries the exact same graphemes; a legacy crop may add one terminal point.
-  function sourceTable(f,entry,split) {
-    if (entry.figureKind!=='表' || !Array.isArray(entry.sourceTableRows) || !entry.sourceTableRows.length) return;
+  // Bind only complete, verified source rows. Newlines between them still own
+  // their saved points even when a wrapped caption is painted as one paragraph.
+  function verifiedFigureRows(f,entry,split) {
+    if (!['表','図版'].includes(entry.figureKind) || !Array.isArray(entry.sourceTableRows) || !entry.sourceTableRows.length) return;
     const rows=[];
     let at=0;
     for (const row of entry.sourceTableRows) {
       if (row?.kind!=='text' || row.scan!==f.scan || typeof row.text!=='string' || !row.text.length) return;
       const end=at+split(row.text).length;
-      if (f.units.slice(at,end).join('')!==row.text) return;
-      rows.push({start:at,end,until:end});
-      at=end;
+      let until=end;
+      if (row.sourceCaptionSpan!==undefined) {
+        const span=row.sourceCaptionSpan;
+        if (!Array.isArray(span) || span.length!==3 || span[0]!==at || span[1]!==end ||
+            !Number.isSafeInteger(span[2]) || span[2]<end || span[2]>f.units.length ||
+            f.units.slice(end,span[2]).some(ch=>!/^\r?\n$/.test(ch) && ch!=='\r' && ch!=='')) return;
+        until=span[2];
+      }
+      if (end>f.units.length || f.units.slice(at,end).join('')!==row.text) return;
+      const heading=row.sourceCaptionRole==='figureHeading';
+      const note=['runningHeading','graphicText'].includes(row.sourceCaptionRole);
+      const level=heading && Number.isInteger(row.level) && row.level>=1 && row.level<=6 ? row.level : 2;
+      rows.push({start:at,end,until,id:row.id,heading,note,level,
+        join:!heading && !note && entry.figureKind==='図版' && row.sourceCaptionJoin===true});
+      at=until;
     }
     if (at===f.units.length || (at+1===f.units.length && ['', '\n'].includes(f.units[at]))) return rows;
   }
@@ -379,15 +391,18 @@ ${figureBody} #page-minor{font-size:10px}
       const heading=entry.sourceHeadingRows||[],body=entry.sourceLayoutRows||[],attached=entry.captionRows||[];
       const structured=Array.isArray(entry.sourceLayoutRows);
       const original=f.caption,units=[];
-      if (!structured && !attached.length) {
-        let rubies=entry.captionRuby?.length
-          ? sourceRubyFor({text:original,scan:f.scan,ruby:entry.captionRuby})||[] : [];
-        const table=!rubies.length && sourceTable(f,entry,split);
-        if (table) rubies=table.flatMap((span,n)=>{
+      const physical=verifiedFigureRows(f,entry,split);
+      if (physical || !structured && !attached.length) {
+        const rubies=entry.captionRuby?.length
+          ? [...(sourceRubyFor({text:original,scan:f.scan,ruby:entry.captionRuby})||[])] : [];
+        if (physical) for (const [n,span] of physical.entries()) {
           const row=entry.sourceTableRows[n];
-          return (sourceRubyFor({...row,ruby:row.printedRuby??row.ruby})||[])
-            .map(r=>({...r,start:span.start+r.start,end:span.start+r.end}));
-        });
+          for (const r of sourceRubyFor({...row,ruby:row.printedRuby??row.ruby})||[]) {
+            const start=span.start+r.start,end=span.start+r.end;
+            if (!rubies.some(q=>q.start===start && q.end===end && q.side===r.side))
+              rubies.push({...r,start,end});
+          }
+        }
         byFigure.set(f,{rubies});
         continue;
       }
@@ -613,7 +628,7 @@ ${figureBody} #page-minor{font-size:10px}
       const numbered=[];
       let otherCode=false;
       for (const row of lines) {
-        if (row.heading) continue;
+        if (row.heading || row.note) continue;
         const text=f.units.slice(row.start,row.end).join('');
         const prefix=/^[ \t\u00a0\u202f　]*([0-9０-９]+|[OＯ][1-9１-９](?![0-9０-９]))([.)）、．：:,，]?)([ \t\u00a0\u202f　]*)/u.exec(text);
         if (!prefix) {
@@ -757,9 +772,26 @@ ${figureBody} #page-minor{font-size:10px}
       const type=entry.figureKind||'図版';
       const header=titles.length ? titles.join(' ') : normalize(f.title);
       const label=normalize(titles.length ? f.title : f.alt||f.title);
-      const tableRows=sourceTable(f,entry,split);
-      if (tableRows) {
-        const data={tableRows,type,header,label,offset:0,end:tableRows.at(-1).end,numbered:[],plain:false};
+      let tableRows=verifiedFigureRows(f,entry,split);
+      if (tableRows && entry.sourceTableRows.some(row=>Number.isInteger(row.sourceCaptionDuplicateOfOrder))) {
+        const visible=[];
+        let previous;
+        for (const [index,span] of tableRows.entries()) {
+          const row=entry.sourceTableRows[index];
+          if (previous && Number.isInteger(row.sourceCaptionDuplicateOfOrder) &&
+              row.sourceCaptionDuplicateOfOrder===previous.order && row.text===previous.text &&
+              (visible.at(-1).sourceAliases?.at(-1)?.until??visible.at(-1).until)===span.start) {
+            (visible.at(-1).sourceAliases??=[]).push(span);
+          } else {
+            visible.push({...span});
+            previous=row;
+          }
+        }
+        tableRows=visible;
+      }
+      if (tableRows && type==='表') {
+        const data={tableRows,type,header,label,offset:0,end:tableRows.at(-1).end,
+          coverageEnd:tableRows.at(-1).sourceAliases?.at(-1)?.until??tableRows.at(-1).until,numbered:[],plain:false};
         info.set(f,data);
         return data;
       }
@@ -769,16 +801,27 @@ ${figureBody} #page-minor{font-size:10px}
       if (offset || f.readablePlate || entry.captionRows?.some(r=>r.type==='body')) {
         if (f.units[end-1]==='' || f.units[end-1]==='\n') end--;
       }
-      const lines=captionLines(f,entry), candidates=numberedCaptionRows(f,entry,lines);
+      const lines=tableRows || captionLines(f,entry), candidates=numberedCaptionRows(f,entry,lines);
       const printedEnd=f.units[end-1]==='\n' ? end-1 : end;
       const explicitLinks=Array.isArray(entry.sourceLegendContinuations);
       const links=explicitLinks ? entry.sourceLegendContinuations : printedLinks.get(f)||[];
-      const order=orderedLegend(f,entry,lines,candidates,offset,printedEnd,links);
+      const order=!tableRows && orderedLegend(f,entry,lines,candidates,offset,printedEnd,links);
       if (order) end=printedEnd;
       const sequence=candidates.some((row,i)=>i>0 && candidates[i-1].number+1===row.number);
       const numbered=entry.numberedLegend || sequence || order ? candidates : [];
       const data={offset,end:Math.max(offset,end),numbered,order,header,label,type,plain:!f.caption&&!titles.length};
-      if (!explicitLinks && !entry.sourceOrderConfirmed && numbered.length>=6 && numbered.length<180) {
+      if (tableRows) {
+        const byStart=new Map(numbered.map(row=>[row.start,row]));
+        data.offset=0;
+        data.end=tableRows.at(-1).end;
+        data.coverageEnd=tableRows.at(-1).sourceAliases?.at(-1)?.until??tableRows.at(-1).until;
+        data.tableRows=[];
+        for (const row of tableRows) {
+          const item=byStart.get(row.start);
+          if (row.join && data.tableRows.length && !item) (data.tableRows.at(-1).continuations??=[]).push(row);
+          else data.tableRows.push({...row,...item});
+        }
+      } else if (!explicitLinks && !entry.sourceOrderConfirmed && numbered.length>=6 && numbered.length<180) {
         const numberedStarts=new Map(numbered.map(row=>[row.start,row.number]));
         const body=lines.filter(row=>row.end>offset && row.start<printedEnd);
         if (body.length>numbered.length && body.length<=180 && body.every(row=>!row.heading && row.id))
@@ -807,10 +850,11 @@ ${figureBody} #page-minor{font-size:10px}
       view.card.classList.toggle('figure-bundle-no-desc',data.offset>=data.end);
       const textTable=!!data.tableRows && !(f.ownedURL||f.source);
       view.art.hidden=view.label.hidden=textTable;
-      view.kicker.textContent=data.type+(data.tableRows?'｜原本':' ＋ 説明｜原本')+f.scan+'枚目';
+      const table=!!data.tableRows && data.type==='表';
+      view.kicker.textContent=data.type+(table?'｜原本':' ＋ 説明｜原本')+f.scan+'枚目';
       view.title.textContent=data.header;
       view.label.textContent=data.label;
-      view.capLabel.textContent=data.tableRows?'表の内容':unassigned?'番号未確認の行':data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
+      view.capLabel.textContent=table?'表の内容':unassigned?'番号未確認の行':data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
       view.sequence.textContent=page+' / '+total;
       view.line.hidden=view.box.hidden=data.offset>=data.end;
       view.empty.hidden=data.offset<data.end;
@@ -934,6 +978,10 @@ ${figureBody} #page-minor{font-size:10px}
       for (const [i,piece] of pieces.entries()) {
         if (i && !piece.join) el.append(document.createElement('br'));
         const span=document.createElement('span');
+        if (piece.heading) {
+          span.setAttribute('role','heading');
+          span.setAttribute('aria-level',String(piece.level));
+        } else if (piece.note) span.setAttribute('role','note');
         paintCaption(span,f,piece.from,piece.text);
         el.append(span);
       }
@@ -954,16 +1002,16 @@ ${figureBody} #page-minor{font-size:10px}
         }
         function finish() {
           if (!pieces.length) return;
-          const ranges=pieces.map(p=>[start+p.from,start+p.until]);
+          const ranges=pieces.flatMap(p=>[[start+p.from,start+p.until],...(p.sourceAliases||[]).map(([a,b])=>[start+a,start+b])]);
           const pageStart=point;
           // Include a promoted heading and the terminal image point exactly once.
           for (const range of ranges) {
             if (range[0]===start+data.offset) range[0]=start;
-            if (range[1]===start+data.end) range[1]=start+f.units.length;
+            if (range[1]===start+(data.coverageEnd??data.end)) range[1]=start+f.units.length;
             point+=range[1]-range[0];
           }
           pages.push({kind:'image',figure:i,scan:f.scan,start:pageStart,end:point,
-            captionOffset:pieces[0].from,caption:pieces.map(p=>f.units.slice(p.from,p.until).join('')).join(''),
+            captionOffset:pieces[0].from,caption:ranges.map(([a,b])=>f.units.slice(a-start,b-start).join('')).join(''),
             displayCaption:pieces.map((p,i)=>(i && !p.join?'\n':'')+p.text).join(''),subpage:pages.length+1,
             compact,unassigned,figurePieces:pieces,figureSourceRanges:ranges});
           pieces=[];
@@ -981,8 +1029,15 @@ ${figureBody} #page-minor{font-size:10px}
             for (const part of parts) {
               const lo=Math.max(part.start,part.start+from-at);
               const hi=Math.min(part.end,part.start+to-at);
-              if (lo<hi) result.push({from:lo,to:hi,until:hi===part.end?part.until:hi,
-                text:units.slice(lo,hi).join(''),join:result.length>0});
+              if (lo<hi) {
+                const piece={from:lo,to:hi,until:hi===part.end?part.until:hi,
+                  text:units.slice(lo,hi).join(''),join:result.length>0};
+                if(part.heading && lo===part.start){piece.heading=true;piece.level=part.level;}
+                if(part.note)piece.note=true;
+                if(part.sourceAliases)piece.sourceAliases=part.sourceAliases.map(a=>[
+                  a.start+lo-part.start,hi===part.end?a.until:a.start+hi-part.start]);
+                result.push(piece);
+              }
               at+=part.end-part.start;
               if (at>=to) break;
             }
@@ -1031,16 +1086,15 @@ ${figureBody} #page-minor{font-size:10px}
       if (data.plain || data.end<=data.offset) {
         return [{kind:'image',figure:i,caption:'',start,end:start+points,subpage:1,captionCount:1,scan:f.scan}];
       }
-      if (data.tableRows) return paginateRows(i,start,f,data,f.units);
       const corrected=data.numbered.filter(row=>row.zeroAt!==undefined);
-      const units=f.readablePlate ? (corrected.length ? f.units.slice() : f.units) : split(normalize(f.caption));
+      const units=f.readablePlate || data.tableRows ? (corrected.length ? f.units.slice() : f.units) : split(normalize(f.caption));
       // Numbered markers keep their printed separators, even when ordinary
       // Japanese prose punctuation elsewhere in the caption is normalized.
       if (!f.readablePlate) for (const row of data.numbered) {
         for (let at=row.start;at<row.labelStart;at++) units[at]=f.units[at];
       }
       for (const row of corrected) units[row.zeroAt]=row.zero;
-      if (data.order) return paginateRows(i,start,f,data,units);
+      if (data.order || data.tableRows) return paginateRows(i,start,f,data,units);
       const pages=[];
       let from=data.offset, compact=false;
       labels(measure,f,data,compact,1,9);
