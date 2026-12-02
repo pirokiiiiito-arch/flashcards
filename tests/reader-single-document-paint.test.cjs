@@ -21,7 +21,7 @@ function reader(name) {
     decode() { return new Promise((resolve, reject) => { this.ready = resolve; this.failed = reject; }); }
   }
   const api = new Function('$', 'Image', 'verticalReaderSymbols', `
-    const book={},warning='',figures=[{source:'red',scan:2},{source:'blue',scan:3}];
+    const book={},warning='',canonicalFigures=null,figures=[{source:'red',scan:2},{source:'blue',scan:3}];
     const pages=[{kind:'text',parts:[],scan:1},{kind:'image',figure:0,scan:2},
       {kind:'image',figure:1,scan:3},{kind:'text',parts:[],scan:4}];
     let index=0,activeFigure=-1,activeSrc=null,sourceURL=null,saved;
