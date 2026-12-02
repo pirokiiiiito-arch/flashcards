@@ -2,6 +2,40 @@
 // geometry and its Japanese page-cut rules follow the published WH1 11–30 reader.
 (function (root, create) {
   'use strict';
+  function applyFigureSourcePositions(source) {
+    const lookup = 'function pageAt(point){';
+    const rebuild = 'function rebuild(){';
+    const valueEnd = ',font,updatedAt:Date.now()};';
+    if (source.includes('function figureSourcePoint(') ||
+        ![lookup, rebuild, valueEnd].every(hook => source.split(hook).length === 2)) return source;
+    // Keep published offsets in the original row sequence. Only figure pages
+    // with reordered rows expose these intervals. Display-only gaps consume none.
+    const helpers = `let figureReflowPoint=null;
+function figureOwnsPoint(page,point){
+ return Number.isFinite(point) && page.figureSourceRanges?.some(([a,b])=>a<=point && point<b);
+}
+function figureSourcePoint(page,held){
+ return figureOwnsPoint(page,held)?held:page.figureSourceRanges[0][0];
+}
+`;
+    const save = ',...(p.figureSourceRanges?.length ? {point:figureSourcePoint(p,readPoint())} : {})' + valueEnd;
+    const find = lookup + `
+ if(figureReflowPoint!==null)point=figureReflowPoint;
+ const figurePage=pages.findIndex(page=>figureOwnsPoint(page,point));
+ if(figurePage>=0)return figurePage;`;
+    // Preserve the four-line pagination hook used when opening a large export.
+    // Both normal and lazy pagination resolve their rebuilt pages via pageAt.
+    const reflow = rebuild + `
+ if(shownPage && !shownPage.figureSourceRanges?.length)return rebuildReaderPages();
+ // A resize can trigger a second layout before the first image finishes loading.
+ figureReflowPoint=shownPage ? figureSourcePoint(shownPage,readPoint()) : readPoint();
+ try{return rebuildReaderPages()}finally{figureReflowPoint=null}
+}
+function rebuildReaderPages(){`;
+    return source.replace(lookup, () => helpers + find)
+      .replace(valueEnd, () => save).replace(rebuild, () => reflow);
+  }
+
   function apply(markup) {
     const engine = markup.lastIndexOf('/* WH1-based standard reader v2');
     if (engine < 0 || !markup.includes('window.BookLayout = (() => {')) return markup;
@@ -18,15 +52,23 @@
     // Earlier editions stored this installer inside the book. Replace only its exact call
     // in the saved history engine; all book data, page hooks and navigation remain native.
     const embedded='const historyFigureCard=window.BookmakerHistoryFigure.install(\n '+installArgs+'\n'+paginate+'\n';
+    const sourceWithHooks=body=>markup.slice(0,engine)+applyFigureSourcePositions(body);
     if (source.includes(embedded) && source.includes(' historyFigureCard.show(p);')) {
       const factoryStart=markup.lastIndexOf('function createHistoryFigureCard() {',engine);
-      if (factoryStart<0 || markup.startsWith(factory,factoryStart)) return markup;
-      return markup.slice(0,engine)+source.replace(embedded,()=>runtime);
+      if (factoryStart<0) return markup;
+      return sourceWithHooks(markup.startsWith(factory,factoryStart) ? source : source.replace(embedded,()=>runtime));
+    }
+    // An HTML reader can also have a previously adapted inline factory.
+    const inline='const historyFigureCard=(function createHistoryFigureCard() {';
+    const boundary='})().install('+installArgs+'\n'+paginate+'\n';
+    const from=source.indexOf(inline),to=source.indexOf(boundary,from);
+    if (from>=0 && to>from && source.includes(' historyFigureCard.show(p);')) {
+      return sourceWithHooks(source.slice(0,from)+runtime+source.slice(to+boundary.length));
     }
     if (source.includes('const historyFigureCard=') || start < 0 || end < start || show < end ||
         finish < show || !source.slice(show,finish).includes('BookLayout.caption(')) return markup;
-    return markup.slice(0,engine) + source.slice(0,start) + runtime +
-      source.slice(end,show) + ' historyFigureCard.show(p);' + source.slice(finish+last.length);
+    return sourceWithHooks(source.slice(0,start) + runtime +
+      source.slice(end,show) + ' historyFigureCard.show(p);' + source.slice(finish+last.length));
   }
   const api = {...create(),apply};
   if (typeof module === 'object' && module.exports) module.exports=api;
@@ -185,7 +227,7 @@
       event.preventDefault();
       turn(event.key!=='ArrowRight');
     });
-    function numberedCaptionRows(f,entry) {
+    function captionLines(f,entry) {
       const lines=[];
       function record(start,end,heading,joined) {
         if (joined && lines.length) lines[lines.length-1].end=end;
@@ -213,6 +255,9 @@
           at=end+1;
         }
       }
+      return lines;
+    }
+    function numberedCaptionRows(f,entry,lines) {
       const numbered=[];
       for (const row of lines) {
         if (row.heading) continue;
@@ -228,10 +273,45 @@
         numbered.push({start:row.start,end:row.end,labelStart,gapStart:labelStart-prefix[3].length,
           number:Number(prefix[1].normalize('NFKC')),latin:/^\p{Script=Latin}/u.test(name)});
       }
-      // Unmarked prose captions can start with a number as well. Require a
-      // sequence of numbered entries before applying list layout to older books.
-      const sequence=numbered.some((row,i)=>i>0 && numbered[i-1].number+1===row.number);
-      return entry.numberedLegend || sequence ? numbered : [];
+      return numbered;
+    }
+
+    // A row-wise OCR export of parallel numbered columns starts with the
+    // first entry of each column, then returns to the first column. Require
+    // complete, unique, consecutive numbers within *every* inferred column
+    // and repeated returns before changing any display order.
+    function orderedLegend(f,lines,numbered,offset,end) {
+      if (numbered.length<6) return;
+      const first=numbered[0].number;
+      const columns=numbered.findIndex(row=>row.number===first+1);
+      if (columns<2 || columns*3>numbered.length) return;
+      const starts=numbered.slice(0,columns).map(row=>row.number);
+      if (!starts.every((n,i)=>Number.isSafeInteger(n) && (!i || n>=starts[i-1]+3))) return;
+      const next=starts.slice();
+      let previous=0,returns=0;
+      for (const {number} of numbered) {
+        const col=starts.findLastIndex(n=>n<=number);
+        if (col<0 || number!==next[col]++) return;
+        if (col<previous) returns++;
+        previous=col;
+      }
+      if (returns<2 || next.some((n,i)=>n-starts[i]<3 || (i+1<columns && n!==starts[i+1]))) return;
+      const rows=lines.filter(row=>row.end>offset && row.start<end);
+      if (!rows.length || rows[0].start!==offset || rows.at(-1).end!==end) return;
+      const byStart=new Map(numbered.map(row=>[row.start,row]));
+      const numberedRows=[],unassigned=[];
+      for (const [i,row] of rows.entries()) {
+        const until=rows[i+1]?.start ?? end;
+        if (row.heading || row.end<=row.start || row.end>until ||
+            f.units.slice(row.end,until).some(ch=>ch!=='\n')) return;
+        const item=byStart.get(row.start);
+        if (!item && /^[\s　]*[0-9０-９]/u.test(f.units.slice(row.start,row.end).join(''))) return;
+        if (item) numberedRows.push({...item,until});
+        else unassigned.push({...row,until});
+      }
+      if (numberedRows.length!==numbered.length || unassigned.length>=numberedRows.length) return;
+      numberedRows.sort((a,b)=>a.number-b.number);
+      return {numberedRows,unassigned};
     }
     // The generic prose cutter reserves two characters. A measured full
     // numbered row can use that space. Carry a partial row onto a fresh
@@ -273,7 +353,13 @@
       if (offset || f.readablePlate || entry.captionRows?.some(r=>r.type==='body')) {
         if (f.units[end-1]==='' || f.units[end-1]==='\n') end--;
       }
-      const data={offset,end:Math.max(offset,end),numbered:numberedCaptionRows(f,entry),header,label,type,plain:!f.caption&&!titles.length};
+      const lines=captionLines(f,entry), candidates=numberedCaptionRows(f,entry,lines);
+      const printedEnd=f.units[end-1]==='\n' ? end-1 : end;
+      const order=entry.sourceOrderConfirmed ? undefined : orderedLegend(f,lines,candidates,offset,printedEnd);
+      if (order) end=printedEnd;
+      const sequence=candidates.some((row,i)=>i>0 && candidates[i-1].number+1===row.number);
+      const numbered=entry.numberedLegend || sequence || order ? candidates : [];
+      const data={offset,end:Math.max(offset,end),numbered,order,header,label,type,plain:!f.caption&&!titles.length};
       if (data.numbered.length) {
         // Layouts represent a printed row break as a newline, a <br>, or both.
         // Base-text offsets omit line breaks and never count ruby readings.
@@ -285,7 +371,7 @@
       info.set(f,data);
       return data;
     }
-    function labels(view,f,data,compact,page,total) {
+    function labels(view,f,data,compact,page,total,unassigned=false) {
       view.card.dataset.scan=String(f.scan);
       view.card.dataset.figureGroup=f.id;
       view.card.classList.toggle('wh1-compact',compact);
@@ -295,7 +381,7 @@
       view.kicker.textContent=data.type+' ＋ 説明｜原本'+f.scan+'枚目';
       view.title.textContent=data.header;
       view.label.textContent=data.label;
-      view.capLabel.textContent=data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
+      view.capLabel.textContent=unassigned?'番号未確認の行':data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
       view.sequence.textContent=page+' / '+total;
       view.line.hidden=view.box.hidden=data.offset>=data.end;
       view.empty.hidden=data.offset<data.end;
@@ -344,6 +430,9 @@
     }
     function fits(f,from,text) {
       paintCaption(measure.content,f,from,text);
+      return measureFits();
+    }
+    function measureFits() {
       const box=measure.box, bounds=box.getBoundingClientRect();
       if (box.clientHeight<25 || !contained(bounds,measure.content.getBoundingClientRect(),3) ||
           box.scrollWidth>box.clientWidth+1 || box.scrollHeight>box.clientHeight+1) return false;
@@ -399,6 +488,84 @@
      }
      return cut||keepPunctuationWithPrevious(text,max,max)||max;
     }
+    function paintPieces(el,f,pieces) {
+      el.replaceChildren();
+      for (const [i,piece] of pieces.entries()) {
+        if (i) el.append(document.createElement('br'));
+        const span=document.createElement('span');
+        paintCaption(span,f,piece.from,piece.text);
+        el.append(span);
+      }
+    }
+    // Only the reading view changes. Each displayed slice still paints from
+    // its native source coordinates (including ruby) and has an original
+    // bookmark range, even on pages containing discontiguous source rows.
+    function paginateOrdered(i,start,f,data,units) {
+      const pages=[];
+      let point=start,compact=false;
+      function group(rows,unassigned) {
+        if (!rows.length) return;
+        labels(measure,f,data,compact,1,9,unassigned);
+        let pieces=[];
+        function fitsPieces(candidate) {
+          paintPieces(measure.content,f,[...pieces,candidate]);
+          return measureFits();
+        }
+        function finish() {
+          if (!pieces.length) return;
+          const ranges=pieces.map(p=>[start+p.from,start+p.until]);
+          const pageStart=point;
+          // Include a promoted heading and the terminal image point exactly once.
+          for (const range of ranges) {
+            if (range[0]===start+data.offset) range[0]=start;
+            if (range[1]===start+data.end) range[1]=start+f.units.length;
+            point+=range[1]-range[0];
+          }
+          pages.push({kind:'image',figure:i,scan:f.scan,start:pageStart,end:point,
+            captionOffset:pieces[0].from,caption:pieces.map(p=>f.units.slice(p.from,p.until).join('')).join(''),
+            displayCaption:pieces.map(p=>p.text).join('\n'),subpage:pages.length+1,
+            compact,unassigned,figurePieces:pieces,figureSourceRanges:ranges});
+          pieces=[];
+        }
+        for (const row of rows) {
+          let from=row.start;
+          function slice(to) {
+            return {from,until:to===row.end?row.until:to,text:units.slice(from,to).join('')};
+          }
+          while (from<row.end) {
+            const whole=slice(row.end);
+            if (fitsPieces(whole)) { pieces.push(whole); break; }
+            if (pieces.length) { finish(); continue; }
+            let lo=from,hi=row.end;
+            while (lo<hi) {
+              const mid=Math.ceil((lo+hi)/2);
+              if (fitsPieces(slice(mid))) lo=mid;
+              else hi=mid-1;
+            }
+            const limit=safeCut(whole.text,slice(lo).text.length);
+            let cut=0,chars=0;
+            while (from+cut<lo && chars+units[from+cut].length<=limit)
+              chars+=units[from+cut++].length;
+            if (from===row.start && from+cut<=row.labelStart) cut=lo-from;
+            cut=window.BookLayout.safeCaptionEnd(f,from,cut);
+            if (!cut || (from===row.start && from+cut<=row.labelStart)) {
+              if (compact) throw Error('図版の説明文を表示する領域が不足しています');
+              compact=true;
+              measure.card.classList.add('wh1-compact');
+              continue;
+            }
+            pieces.push(slice(from+cut));
+            from+=cut;
+            finish();
+          }
+        }
+        finish();
+      }
+      group(data.order.numberedRows,false);
+      group(data.order.unassigned,true);
+      for (const p of pages) p.captionCount=pages.length;
+      return pages;
+    }
     function paginate(i,start) {
       const f=figures[i], data=metadata(f);
       const points=Math.max(1,f.units.length);
@@ -406,6 +573,7 @@
         return [{kind:'image',figure:i,caption:'',start,end:start+points,subpage:1,captionCount:1,scan:f.scan}];
       }
       const units=f.readablePlate ? f.units : split(normalize(f.caption));
+      if (data.order) return paginateOrdered(i,start,f,data,units);
       const pages=[];
       let from=data.offset, compact=false;
       labels(measure,f,data,compact,1,9);
@@ -458,8 +626,9 @@
     }
     function show(p) {
       const f=figures[p.figure],data=metadata(f);
-      labels(screen,f,data,!!p.compact,p.subpage,p.captionCount);
-      paintCaption(screen.content,f,p.captionOffset||0,p.displayCaption||'');
+      labels(screen,f,data,!!p.compact,p.subpage,p.captionCount,p.unassigned);
+      if (p.figurePieces) paintPieces(screen.content,f,p.figurePieces);
+      else paintCaption(screen.content,f,p.captionOffset||0,p.displayCaption||'');
       for (const el of [screen.content,screen.card,screen.stage,screen.stage.parentElement,
         document.getElementById('sheet'),document.getElementById('reader-main')]) if (el.scrollLeft) el.scrollLeft=0;
     }

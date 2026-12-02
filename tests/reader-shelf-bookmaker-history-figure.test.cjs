@@ -39,25 +39,25 @@ function harness(capacity=20) {
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
 
   const ids=new Map();
-  let lastCaption;
   function element() {
     const classes=new Set();
     return {children:[],dataset:{},style:{},hidden:false,parentElement:{scrollLeft:0},
       set textContent(value){
+        this.children=[];
         this.textNode={data:value,parentElement:this,
           get length(){return this.data.length;},
           deleteData(index,count){this.data=this.data.slice(0,index)+this.data.slice(index+count);},
           insertData(index,value){this.data=this.data.slice(0,index)+value+this.data.slice(index);}
         };
       },
-      get textContent(){return this.textNode?.data||'';},
+      get textContent(){return this.textNode?.data ?? this.children.map(child=>child.textContent).join('');},
       closest(){return null;},
       classList:{add:s=>classes.add(s),contains:s=>classes.has(s),toggle:(s,on)=>on?classes.add(s):classes.delete(s)},
       append(...items){for(const item of items){this.children.push(item);item.parentElement=this;}},
-      replaceChildren(...items){this.children=[];this.append(...items);},
+      replaceChildren(...items){this.textNode=null;this.children=[];this.append(...items);},
       querySelector(){return element();},addEventListener(){},
       getBoundingClientRect(){
-        if(this.className==='figure-bundle-caption-content') return {left:5,top:5,right:75,bottom:5+split(lastCaption.textContent).length*60/capacity};
+        if(this.className==='figure-bundle-caption-content') return {left:5,top:5,right:75,bottom:5+split(this.textContent).length*60/capacity};
         if(this.className==='figure-bundle-caption-text') return {left:2,top:2,right:98,bottom:68};
         if(this.className==='figure-bundle wh1-audited-figure') return {left:0,top:0,right:100,bottom:100};
         return {left:2,top:2,right:98,bottom:98};
@@ -68,7 +68,7 @@ function harness(capacity=20) {
     createTreeWalker(el){let next=el.textNode;return {nextNode(){const value=next;next=null;return value;}};},
     createRange:()=>({selectNodeContents(){},getClientRects:()=>[]}),
     getElementById(id){if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
-  const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){lastCaption=el;el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
+  const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
   vm.runInNewContext(source,{window,document,Intl});
   return {document,split,install:window.BookmakerHistoryFigure.install};
 }
@@ -203,3 +203,109 @@ for (const route of ['concatenated','attached','readable','numberedLegend']) {
     assert.deepEqual(f.units,split(caption));
   });
 }
+
+
+for (const route of ['concatenated','attached','readable','numberedLegend']) {
+  test('reads complete numbered columns across screens and preserves source anchors: '+route,()=>{
+    const {document,split,install}=harness(15);
+    const entry={kind:'image',id:'garden'};
+    const lines=['01 白梅','05 桜','02　朝顔','06睡蓮','欄外の行','03  菫','07 山茶花','04藤','08 椿'];
+    const separator=['attached','numberedLegend'].includes(route)?'\n':'';
+    let at=0;
+    const sourceLines=lines.map(text=>{
+      const start=at,end=at+split(text).length;at=end+separator.length;return {start,end};
+    });
+    const raw=lines.join(separator);
+    const f={id:entry.id,scan:2,title:'庭の花',caption:raw,units:split(raw)};
+    if (route==='numberedLegend') entry.numberedLegend=true;
+    else entry.captionRows=lines.map(text=>({type:'body',text}));
+    if (route==='readable') f.readablePlate={lines:sourceLines};
+    const card=install({entries:[entry]},[f],split,x=>x,()=>{});
+    const start=211,pages=card.paginate(0,start);
+    assert.ok(pages.length>2);
+    assert.equal(pages[0].start,start);
+    assert.equal(pages.at(-1).end,start+f.units.length);
+    const seen=new Array(f.units.length).fill(0), displayed=[];
+    for(const [i,page] of pages.entries()){
+      if(i) assert.equal(page.start,pages[i-1].end);
+      for(const [from,to] of page.figureSourceRanges) for(let p=from;p<to;p++) seen[p-start]++;
+      card.show(page);
+      const content=document.getElementById('figure-caption');
+      // A browser renders the BRs between the same span elements.
+      const texts=content.children.filter((_,i)=>i%2===0).map(span=>span.textContent);
+      displayed.push(...texts);
+      const unknown=texts.includes('欄外の行');
+      assert.equal(page.unassigned,unknown);
+      if(unknown) assert.deepEqual(texts,['欄外の行']);
+      for(const piece of page.figurePieces) {
+        const [a,b]=page.figureSourceRanges[page.figurePieces.indexOf(piece)];
+        assert.equal(pages.find(p=>p.figureSourceRanges.some(([x,y])=>x<=a && a<y)),page);
+        assert.equal(pages.find(p=>p.figureSourceRanges.some(([x,y])=>x<=b-1 && b-1<y)),page);
+      }
+    }
+    assert.ok(seen.every(count=>count===1));
+    assert.equal(f.caption,raw);
+    assert.deepEqual(displayed,['01　白梅','02　朝顔','03　菫','04　藤','05　桜','06　睡蓮','07　山茶花','08　椿','欄外の行']);
+  });
+}
+
+test('reorders three complete columns, keeps an explicit continuation and preserves headings and image points',()=>{
+  const {split,install}=harness(18);
+  const body=['０１　紅葉','04 桜','07欅','02小川','のほとり','05森','08椿','03花壇','06草原','09公園'];
+  const title='春の散策', raw=title+body.join('');
+  let pos=0;
+  const lines=[title,...body].map((text,i)=>{
+    const start=pos; pos+=split(text).length;
+    return {start,end:pos,heading:i===0,join:text==='のほとり'};
+  });
+  const f={id:'walk',scan:3,title:'案内図',caption:raw,units:[...split(raw),''],readablePlate:{lines}};
+  const entry={kind:'image',id:f.id,sourceHeadingRows:[{kind:'text',type:'heading',text:title}]};
+  const card=install({entries:[entry]},[f],split,x=>x,()=>{});
+  const pages=card.paginate(0,100);
+  const items=Array.from(pages.flatMap(p=>p.figurePieces.map(piece=>piece.text)));
+  assert.deepEqual(items,['０１　紅葉','02小川のほとり','03花壇','04 桜','05森','06草原','07欅','08椿','09公園']);
+  assert.equal(pages[0].figureSourceRanges[0][0],100);
+  assert.equal(pages.at(-1).end,100+f.units.length);
+  assert.equal(pages.at(-1).figureSourceRanges.at(-1)[1],100+f.units.length);
+});
+
+test('falls back for missing or duplicate numbers, ambiguous headings, prose and confirmed source order',()=>{
+  const {split,install}=harness(100);
+  const inputs=[
+    ['01白','04黒','02赤','05緑','03桃','07青'],
+    ['01白','04黒','02赤','05緑','03桃','05青'],
+    ['01白','02赤','03桃','04黒','05緑','06青'],
+    ['01白','04黒','02赤','05緑','03桃','06青','07'],
+    ['01枚の紙','04枚の紙','02枚の紙','05枚の紙','03枚の紙','06枚の紙'],
+    ['01白','04黒','02赤','項目','05緑','03桃','06青'],
+    ['01白','04黒','02赤','05緑','03桃','06青']
+  ];
+  for(const [i,texts] of inputs.entries()){
+    const caption=texts.join(''),id='set'+i;
+    const f={id,scan:2,title:'一覧',caption,units:split(caption)};
+    const entry={kind:'image',id,sourceOrderConfirmed:i===inputs.length-1,
+      captionRows:texts.map(text=>({type:text==='項目'?'heading':'body',text}))};
+    const pages=install({entries:[entry]},[f],split,x=>x,()=>{}).paginate(0,0);
+    assert.equal(pages.map(p=>p.caption).join(''),caption);
+    assert.ok(pages.every(p=>!p.figureSourceRanges));
+  }
+});
+
+test('updates an older inline factory and installs bookmark handling on embedded current readers',()=>{
+  const engine='/* WH1-based standard reader v2 */\n';
+  const head='window.BookLayout = (() => {})();\n';
+  const tail='function paginateOneFigure(i,start){return historyFigureCard.paginate(i,start);}' +
+    '\nfunction setFigure(p,image){ historyFigureCard.show(p);}' +
+    '\nfunction pageAt(point){return 0;}function rebuild(){return 0;}' +
+    '\nfunction persist(){const v={point:0,font,updatedAt:Date.now()};}';
+  const args='book,figures,split,verticalReaderSymbols.japanesePunctuation,setVerticalText);\n';
+  const inline='const historyFigureCard=(function createHistoryFigureCard() {return {};})().install('+args;
+  const embedded='const historyFigureCard=window.BookmakerHistoryFigure.install(\n '+args;
+  for (const markup of [head+engine+inline+tail,head+source+engine+embedded+tail]) {
+    const changed=api.apply(markup);
+    const suffix=changed.slice(changed.lastIndexOf(engine));
+    assert.match(suffix,/function figureSourcePoint\(/);
+    assert.match(suffix,/function rebuildReaderPages\(/);
+    assert.equal(api.apply(changed),changed);
+  }
+});
