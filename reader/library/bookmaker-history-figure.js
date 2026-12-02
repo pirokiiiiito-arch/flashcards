@@ -11,11 +11,20 @@
     const show = source.indexOf(" $('figure-caption-label').textContent=",end);
     const last = " $('figure-stage').classList.toggle('no-caption',!f.caption);";
     const finish = source.indexOf(last,show);
+    const installArgs='book,figures,split,verticalReaderSymbols.japanesePunctuation,setVerticalText);';
+    const paginate='function paginateOneFigure(i,start){return historyFigureCard.paginate(i,start);}';
+    const factory=create.toString();
+    const runtime='const historyFigureCard=('+factory+')().install('+installArgs+'\n'+paginate+'\n';
+    // V19–V21 stored this installer inside the book. Replace only its exact call
+    // in the saved history engine; all book data, page hooks and navigation remain native.
+    const embedded='const historyFigureCard=window.BookmakerHistoryFigure.install(\n '+installArgs+'\n'+paginate+'\n';
+    if (source.includes(embedded) && source.includes(' historyFigureCard.show(p);')) {
+      const factoryStart=markup.lastIndexOf('function createHistoryFigureCard() {',engine);
+      if (factoryStart<0 || markup.startsWith(factory,factoryStart)) return markup;
+      return markup.slice(0,engine)+source.replace(embedded,()=>runtime);
+    }
     if (source.includes('const historyFigureCard=') || start < 0 || end < start || show < end ||
         finish < show || !source.slice(show,finish).includes('BookLayout.caption(')) return markup;
-    const runtime = 'const historyFigureCard=(' + create.toString() + ')().install(' +
-      'book,figures,split,verticalReaderSymbols.japanesePunctuation,setVerticalText);\n' +
-      'function paginateOneFigure(i,start){return historyFigureCard.paginate(i,start);}\n';
     return markup.slice(0,engine) + source.slice(0,start) + runtime +
       source.slice(end,show) + ' historyFigureCard.show(p);' + source.slice(finish+last.length);
   }
@@ -84,6 +93,7 @@
 .sheet:has(.figure-stage:not([hidden]) > .figure-bundle){padding:10px 12px;max-width:520px}
 @media(max-height:664px){.sheet:has(.figure-stage:not([hidden]) > .figure-bundle){padding:6px 9px}}
 @media(min-width:700px){.sheet:has(.figure-stage:not([hidden]) > .figure-bundle){max-width:560px;border:1px solid #e4e6de}}
+.figure-bundle.bookmaker-spaced-legend .figure-bundle-caption-content{word-break:break-all!important}
 .figure-bundle.bookmaker-original-only{border:0;padding:0!important;gap:0!important}
 .figure-bundle.bookmaker-original-only>:not(.figure-bundle-art){display:none!important}
 .figure-bundle.bookmaker-original-only>.figure-bundle-art{height:100%!important;flex-basis:100%!important}
@@ -175,6 +185,69 @@
       event.preventDefault();
       turn(event.key!=='ArrowRight');
     });
+    function numberedCaptionRows(f,entry) {
+      const lines=[];
+      function record(start,end,heading,joined) {
+        if (joined && lines.length) lines[lines.length-1].end=end;
+        else lines.push({start,end,heading});
+      }
+      if (Array.isArray(f.readablePlate?.lines)) {
+        for (const row of f.readablePlate.lines) record(row.start,row.end,row.heading,row.join);
+      } else if (Array.isArray(entry.captionRows)) {
+        // Legacy plates concatenate saved OCR rows. Native captions can have
+        // an actual newline between them. Both use the original grapheme offsets.
+        let at=0;
+        for (const row of entry.captionRows) {
+          if (!row.text) continue;
+          if (at && f.units[at]==='\n' && !row.joinPrevious) at++;
+          const end=at+split(row.text).length;
+          if (end>f.units.length) break;
+          record(at,end,row.type==='heading',row.joinPrevious);
+          at=end;
+        }
+      } else if (entry.numberedLegend) {
+        let at=0;
+        for (const text of f.caption.split('\n')) {
+          const end=at+split(text).length;
+          record(at,end,false,false);
+          at=end+1;
+        }
+      }
+      const numbered=[];
+      for (const row of lines) {
+        if (row.heading) continue;
+        const text=f.units.slice(row.start,row.end).join('');
+        const prefix=/^[ \t　]*([0-9０-９]+)([.)）、．：:]?[ \t　]*)/u.exec(text);
+        if (!prefix) continue;
+        const name=text.slice(prefix[0].length);
+        if (!name || /^[\s0-9０-９,.，．]/u.test(name)) continue;
+        if (!entry.numberedLegend && !prefix[2] && (
+          prefix[1].length>=4 && name.startsWith('年') ||
+          /^(?:年|月|日|世紀|時|分|秒|人|匹|枚|個|本|歳|回|点|cm|mm|km|kg|％|%)(?:$|[はがのをにでへと、。0-9０-９])/u.test(name))) continue;
+        numbered.push({start:row.start,end:row.end,labelStart:row.start+split(prefix[0]).length,
+          number:Number(prefix[1].normalize('NFKC')),spacedLatin:/[ \t　]$/u.test(prefix[0]) && /^\p{Script=Latin}/u.test(name)});
+      }
+      // Unmarked prose captions can start with a number as well. Require a
+      // sequence of numbered entries before applying list layout to older books.
+      const sequence=numbered.some((row,i)=>i>0 && numbered[i-1].number+1===row.number);
+      return entry.numberedLegend || sequence ? numbered : [];
+    }
+    // The generic prose cutter reserves two characters. A measured full
+    // numbered row can use that space. Carry a partial row onto a fresh
+    // page; a row longer than a page can then wrap at the normal safe cut.
+    function numberedCut(f,rows,from,max,prose) {
+      const limit=from+max, preferred=from+prose;
+      let complete=0;
+      for (const row of rows) {
+        if (row.start>limit) break;
+        if (row.end<=from) continue;
+        if (limit>=row.end) { complete=row.end; continue; }
+        if (row.start>from && f.units.slice(from,row.start).some(ch=>ch.trim()))
+          return row.start-from;
+        if (from<=row.start && preferred<=row.labelStart && limit>row.labelStart) return max;
+      }
+      return Math.max(prose,complete-from);
+    }
     const info = new WeakMap();
     function metadata(f) {
       if (info.has(f)) return info.get(f);
@@ -199,7 +272,7 @@
       if (offset || f.readablePlate || entry.captionRows?.some(r=>r.type==='body')) {
         if (f.units[end-1]==='' || f.units[end-1]==='\n') end--;
       }
-      const data={offset,end:Math.max(offset,end),header,label,type,plain:!f.caption&&!titles.length};
+      const data={offset,end:Math.max(offset,end),numbered:numberedCaptionRows(f,entry),header,label,type,plain:!f.caption&&!titles.length};
       info.set(f,data);
       return data;
     }
@@ -208,6 +281,7 @@
       view.card.dataset.figureGroup=f.id;
       view.card.classList.toggle('wh1-compact',compact);
       view.card.classList.toggle('bookmaker-original-only',data.plain);
+      view.card.classList.toggle('bookmaker-spaced-legend',data.numbered.some(row=>row.spacedLatin));
       view.card.classList.toggle('figure-bundle-no-desc',data.offset>=data.end);
       view.kicker.textContent=data.type+' ＋ 説明｜原本'+f.scan+'枚目';
       view.title.textContent=data.header;
@@ -308,9 +382,21 @@
           n=0;
           let offset=0;
           while (n<lo && offset+rest[n].length<=cut) offset+=rest[n++].length;
-          n=window.BookLayout.safeCaptionEnd(f,from,n||1);
+          n=window.BookLayout.safeCaptionEnd(f,from,numberedCut(f,data.numbered,from,lo,n||1));
           if (!n) throw Error('図版の説明文を表示する領域が不足しています');
           while (n>1 && !fits(f,from,rest.slice(0,n).join(''))) n=window.BookLayout.safeCaptionEnd(f,from,n-1);
+          // A ruby boundary or the final live fit can shorten the chosen
+          // cut. Never leave only a list marker behind as a result.
+          const bare=data.numbered.find(row=>row.start>=from && row.start<from+n && from+n<=row.labelStart);
+          if (bare) {
+            if (f.units.slice(from,bare.start).some(ch=>ch.trim()))
+              n=window.BookLayout.safeCaptionEnd(f,from,bare.start-from);
+            else if (!compact) {
+              compact=true;
+              measure.card.classList.add('wh1-compact');
+              continue;
+            } else n=0;
+          }
           if (!n) throw Error('図版の説明文を表示する領域が不足しています');
         }
         const to=from+n;
