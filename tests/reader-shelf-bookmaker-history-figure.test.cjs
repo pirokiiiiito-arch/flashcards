@@ -39,16 +39,25 @@ function harness(capacity=20) {
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
 
   const ids=new Map();
-  let capText='';
+  let lastCaption;
   function element() {
     const classes=new Set();
     return {children:[],dataset:{},style:{},hidden:false,parentElement:{scrollLeft:0},
+      set textContent(value){
+        this.textNode={data:value,parentElement:this,
+          get length(){return this.data.length;},
+          deleteData(index,count){this.data=this.data.slice(0,index)+this.data.slice(index+count);},
+          insertData(index,value){this.data=this.data.slice(0,index)+value+this.data.slice(index);}
+        };
+      },
+      get textContent(){return this.textNode?.data||'';},
+      closest(){return null;},
       classList:{add:s=>classes.add(s),contains:s=>classes.has(s),toggle:(s,on)=>on?classes.add(s):classes.delete(s)},
       append(...items){for(const item of items){this.children.push(item);item.parentElement=this;}},
       replaceChildren(...items){this.children=[];this.append(...items);},
       querySelector(){return element();},addEventListener(){},
       getBoundingClientRect(){
-        if(this.className==='figure-bundle-caption-content') return {left:5,top:5,right:75,bottom:5+split(capText).length*60/capacity};
+        if(this.className==='figure-bundle-caption-content') return {left:5,top:5,right:75,bottom:5+split(lastCaption.textContent).length*60/capacity};
         if(this.className==='figure-bundle-caption-text') return {left:2,top:2,right:98,bottom:68};
         if(this.className==='figure-bundle wh1-audited-figure') return {left:0,top:0,right:100,bottom:100};
         return {left:2,top:2,right:98,bottom:98};
@@ -56,9 +65,10 @@ function harness(capacity=20) {
     };
   }
   const document={head:element(),body:element(),createElement:element,
+    createTreeWalker(el){let next=el.textNode;return {nextNode(){const value=next;next=null;return value;}};},
     createRange:()=>({selectNodeContents(){},getClientRects:()=>[]}),
     getElementById(id){if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
-  const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){capText=text;el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
+  const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){lastCaption=el;el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
   vm.runInNewContext(source,{window,document,Intl});
   return {document,split,install:window.BookmakerHistoryFigure.install};
 }
@@ -111,8 +121,8 @@ test('saved history editions refresh older embedded installers exactly once and 
 
 for (const route of ['concatenated','attached','readable']) {
   test('numbered caption rows use measured space and carry their complete label: '+route,()=>{
-    const {split,install}=harness(12);
-    // With 12 grapheme slots the generic prose cut backs off to the number
+    const {split,install}=harness(14);
+    // With 14 grapheme slots (including the two displayed gaps) the generic prose cut backs off to the number
     // of the second row; both rows actually fit completely.
     function pagesFor(texts) {
       const rows=texts.map(text=>({type:'body',text}));
@@ -159,3 +169,37 @@ test('unmarked prose with consecutive quantities, dates or decimals keeps ordina
     assert.deepEqual(pageCuts(source(texts.map(text=>({type:'caption',text})))),pageCuts(source([])));
   }
 });
+
+for (const route of ['concatenated','attached','readable','numberedLegend']) {
+  test('uses one ideographic space in the measured and visible numbered caption: '+route,()=>{
+    const {document,split,install}=harness(18);
+    const texts=['18朝顔','19 春の木','20　青い葉','21 　色の花','22.\t庭の花','２３）\u00a0\u202f白い花'];
+    const normalized=['18　朝顔','19　春の木','20　青い葉','21　色の花','22.　庭の花','２３）　白い花'];
+    const separator=route==='attached'||route==='numberedLegend'?'\n':'';
+    const caption=texts.join(separator);
+    const entry={kind:'image',id:'garden'};
+    if (route==='numberedLegend') entry.numberedLegend=true;
+    else entry.captionRows=texts.map(text=>({type:'body',text}));
+    const f={id:entry.id,scan:5,title:'植物',caption,units:split(caption)};
+    if (route==='readable') {
+      let start=0;
+      f.readablePlate={lines:texts.map(text=>{
+        const end=start+split(text).length, line={start,end}; start=end;return line;
+      })};
+    }
+    const card=install({entries:[entry]},[f],split,x=>x,()=>{});
+    const pages=card.paginate(0,83);
+    assert.ok(pages.length>1);
+    assert.equal(pages.map(p=>p.caption).join(''),caption);
+    assert.equal(pages.at(-1).end,83+f.units.length);
+    const shown=pages.map(p=>{
+      card.show(p);
+      const text=document.getElementById('figure-caption').textContent;
+      assert.ok(split(text).length<=18,'measurement includes the displayed gap');
+      return text;
+    }).join('');
+    assert.equal(shown,normalized.join(separator));
+    assert.equal(f.caption,caption);
+    assert.deepEqual(f.units,split(caption));
+  });
+}

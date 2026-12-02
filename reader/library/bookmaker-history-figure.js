@@ -15,7 +15,7 @@
     const paginate='function paginateOneFigure(i,start){return historyFigureCard.paginate(i,start);}';
     const factory=create.toString();
     const runtime='const historyFigureCard=('+factory+')().install('+installArgs+'\n'+paginate+'\n';
-    // V19–V21 stored this installer inside the book. Replace only its exact call
+    // Earlier editions stored this installer inside the book. Replace only its exact call
     // in the saved history engine; all book data, page hooks and navigation remain native.
     const embedded='const historyFigureCard=window.BookmakerHistoryFigure.install(\n '+installArgs+'\n'+paginate+'\n';
     if (source.includes(embedded) && source.includes(' historyFigureCard.show(p);')) {
@@ -217,15 +217,16 @@
       for (const row of lines) {
         if (row.heading) continue;
         const text=f.units.slice(row.start,row.end).join('');
-        const prefix=/^[ \t　]*([0-9０-９]+)([.)）、．：:]?[ \t　]*)/u.exec(text);
+        const prefix=/^[ \t\u00a0\u202f　]*([0-9０-９]+)([.)）、．：:]?)([ \t\u00a0\u202f　]*)/u.exec(text);
         if (!prefix) continue;
         const name=text.slice(prefix[0].length);
         if (!name || /^[\s0-9０-９,.，．]/u.test(name)) continue;
         if (!entry.numberedLegend && !prefix[2] && (
           prefix[1].length>=4 && name.startsWith('年') ||
           /^(?:年|月|日|世紀|時|分|秒|人|匹|枚|個|本|歳|回|点|cm|mm|km|kg|％|%)(?:$|[はがのをにでへと、。0-9０-９])/u.test(name))) continue;
-        numbered.push({start:row.start,end:row.end,labelStart:row.start+split(prefix[0]).length,
-          number:Number(prefix[1].normalize('NFKC')),spacedLatin:/[ \t　]$/u.test(prefix[0]) && /^\p{Script=Latin}/u.test(name)});
+        const labelStart=row.start+split(prefix[0]).length;
+        numbered.push({start:row.start,end:row.end,labelStart,gapStart:labelStart-prefix[3].length,
+          number:Number(prefix[1].normalize('NFKC')),latin:/^\p{Script=Latin}/u.test(name)});
       }
       // Unmarked prose captions can start with a number as well. Require a
       // sequence of numbered entries before applying list layout to older books.
@@ -273,6 +274,14 @@
         if (f.units[end-1]==='' || f.units[end-1]==='\n') end--;
       }
       const data={offset,end:Math.max(offset,end),numbered:numberedCaptionRows(f,entry),header,label,type,plain:!f.caption&&!titles.length};
+      if (data.numbered.length) {
+        // Layouts represent a printed row break as a newline, a <br>, or both.
+        // Base-text offsets omit line breaks and never count ruby readings.
+        const offsets=[0];
+        for (const unit of f.units) offsets.push(offsets.at(-1)+unit.replace(/[\r\n]/g,'').length);
+        data.offsets=offsets;
+        data.gaps=data.numbered.map(row=>({start:offsets[row.gapStart],end:offsets[row.labelStart]}));
+      }
       info.set(f,data);
       return data;
     }
@@ -281,7 +290,7 @@
       view.card.dataset.figureGroup=f.id;
       view.card.classList.toggle('wh1-compact',compact);
       view.card.classList.toggle('bookmaker-original-only',data.plain);
-      view.card.classList.toggle('bookmaker-spaced-legend',data.numbered.some(row=>row.spacedLatin));
+      view.card.classList.toggle('bookmaker-spaced-legend',data.numbered.some(row=>row.latin));
       view.card.classList.toggle('figure-bundle-no-desc',data.offset>=data.end);
       view.kicker.textContent=data.type+' ＋ 説明｜原本'+f.scan+'枚目';
       view.title.textContent=data.header;
@@ -295,8 +304,46 @@
       return inner.left>=outer.left+pad-.25 && inner.right<=outer.right-pad+.25 &&
         inner.top>=outer.top+pad-.25 && inner.bottom<=outer.bottom-pad+.25;
     }
+    function paintCaption(el,f,from,text) {
+      window.BookLayout.caption(el,f,from,text,write);
+      const data=metadata(f);
+      if (!data.gaps || !text) return;
+      let at=data.offsets[from];
+      const end=at+text.replace(/[\r\n]/g,'').length;
+      const gaps=data.gaps.filter(g=>at<g.start && g.start<end);
+      if (!gaps.length) return;
+      const runs=[];
+      const walker=document.createTreeWalker(el,4); // SHOW_TEXT
+      for (let node=walker.nextNode();node;node=walker.nextNode()) {
+        if (node.parentElement.closest('rt,rp')) continue;
+        for (const match of node.data.matchAll(/[^\r\n]+/g)) {
+          runs.push({node,index:match.index,start:at,end:at+match[0].length});
+          at+=match[0].length;
+        }
+      }
+      if (at!==end) return;
+      // Work backwards, keeping the renderer’s original text-node coordinates.
+      // Original caption strings, ruby spans and bookmark positions stay intact.
+      let i=runs.length-1;
+      for (const gap of gaps.reverse()) {
+        while (i>=0 && runs[i].start>=gap.end) i--;
+        for (;i>=0;i--) {
+          const run=runs[i];
+          const lo=Math.max(gap.start,run.start),hi=Math.min(gap.end,run.end);
+          if (hi>lo) run.node.deleteData(run.index+lo-run.start,hi-lo);
+          if (gap.start>run.start) {
+            const pos=run.index+gap.start-run.start;
+            const ruby=run.node.parentElement.closest('ruby');
+            if (ruby && pos===run.node.length && !ruby.contains(runs[i+1]?.node||null))
+              ruby.after('　');
+            else run.node.insertData(pos,'　');
+            break;
+          }
+        }
+      }
+    }
     function fits(f,from,text) {
-      window.BookLayout.caption(measure.content,f,from,text,write);
+      paintCaption(measure.content,f,from,text);
       const box=measure.box, bounds=box.getBoundingClientRect();
       if (box.clientHeight<25 || !contained(bounds,measure.content.getBoundingClientRect(),3) ||
           box.scrollWidth>box.clientWidth+1 || box.scrollHeight>box.clientHeight+1) return false;
@@ -412,7 +459,7 @@
     function show(p) {
       const f=figures[p.figure],data=metadata(f);
       labels(screen,f,data,!!p.compact,p.subpage,p.captionCount);
-      window.BookLayout.caption(screen.content,f,p.captionOffset||0,p.displayCaption||'',write);
+      paintCaption(screen.content,f,p.captionOffset||0,p.displayCaption||'');
       for (const el of [screen.content,screen.card,screen.stage,screen.stage.parentElement,
         document.getElementById('sheet'),document.getElementById('reader-main')]) if (el.scrollLeft) el.scrollLeft=0;
     }
