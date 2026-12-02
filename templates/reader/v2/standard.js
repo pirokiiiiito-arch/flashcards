@@ -107,6 +107,7 @@ function persist(){
  if(!shownPage)return;
  const p=shownPage,v={schema:'standard-reader-position-v2',bookId,
    point:p?.start||0,scan:p?.scan||1,font,updatedAt:Date.now()};
+ if(canonicalFigures && p.figureSourceRanges)v.point=canonicalFigures.pointForPage(p,(readStored()||initialPosition)?.point);
  try{localStorage.setItem(key,JSON.stringify(v))}catch(_){}
  postHost('reader-position-v1',{position:v});
 }
@@ -134,6 +135,7 @@ function syncMeasure(){
  const r=sheet.getBoundingClientRect();
  if(r.width<80||r.height<80)throw Error('表示領域が小さすぎます');
  measureSheet.style.width=r.width+'px';measureSheet.style.height=r.height+'px';
+ canonicalFigures?.syncMeasure?.();
 }
 function fit(el){return el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1}
 // BEGIN reader vertical symbols
@@ -537,7 +539,13 @@ function paginateBlocks(group,start){
  flush();return out;
 }
 function captionFits(value){measureCaption.textContent=value;return fitsInk(measureCaption)}
+// The standalone packer opts illustrated editions into the shared card renderer.
+const canonicalFigures=book.figureCardVersion===1 && !window.BookLayout && figures.length
+ ? window.BookmakerHistoryFigure.installCanonical(book,figures,split,verticalReaderSymbols.japanesePunctuation,setVerticalText,sourceRubyFor)
+ : null;
+if(canonicalFigures)window.addEventListener('bookmaker-printed-wraps',schedule);
 function paginateOneFigure(i,start){
+ if(canonicalFigures)return canonicalFigures.paginate(i,start);
  const f=figures[i],out=[];let at=start;
  const displayUnits=split(verticalReaderSymbols.japanesePunctuation(f.caption));
  $('measure-caption-label').textContent=verticalReaderSymbols.japanesePunctuation(f.title);
@@ -601,6 +609,13 @@ function paginateAll(){
  releaseDeferred();flush();return out;
 }
 function pageAt(point){
+ if(canonicalFigures){
+  const selected=pendingPaint?.page??shownPage;
+  if(selected?.figureSourceRanges && point===selected.start)
+   point=canonicalFigures.pointForPage(selected,(readStored()||initialPosition)?.point);
+  const figurePage=canonicalFigures.pageForPoint(pages,point);
+  if(figurePage>=0)return figurePage;
+ }
  let result=0;
  for(let i=0;i<pages.length;i++)if(pages[i].start<=point)result=i;else break;
  return result;
@@ -621,6 +636,7 @@ function setFigure(p,image){
   $('figure-placeholder').hidden=!!image;
   activeFigure=p.figure;activeSrc=src;
  }
+ if(canonicalFigures){canonicalFigures.show(p);return;}
  $('figure-caption-label').textContent=verticalReaderSymbols.japanesePunctuation(f.title);
  caption.textContent=p.displayCaption||'';
  $('figure-stage').classList.toggle('no-caption',!f.caption);

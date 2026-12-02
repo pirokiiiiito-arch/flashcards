@@ -1,6 +1,8 @@
+import base64
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -132,6 +134,69 @@ class Pack(unittest.TestCase):
             self.assertEqual(z.read('originals/021.png'),b'b')
             self.assertEqual(z.read('1.html'),(self.root/'1.html').read_bytes())
         self.assertEqual(register.registration_flow(dest,manifest,self.ref,False)['edges'],[self.edge])
+
+    def test_cli_compiles_shared_figure_cards_in_all_three_profiles(self):
+        from reader_shelf_template import TemplateSource, FIGURE_CARD
+        caption = '01　葉\n02　花\n03　枝'
+        original = b'illustration'
+        url = 'data:image/png;base64,' + base64.b64encode(original).decode()
+        figure = {'id':'plate', 'kind':'image', 'scan':1, 'src':url, 'caption':caption}
+        source = {'id':'sample-new', 'kind':'mixed',
+                  'entries':[{'kind':'text','type':'body','scan':1,'text':'春。','poetryWordEnds':[2]}, figure],
+                  'originals':[{'scan':1,'src':url}]}
+        first = {'start':1,'end':1,'part':'source.json'}
+        manifest = dict(self.manifest, range=[1,1], segments=[first])
+        manifest_path = self.root/'manifest.json'
+        source_path = self.root/'source.json'
+        source_path.write_text(json.dumps(source))
+        runtime = FIGURE_CARD.read_text().strip()
+        for name, profile, variant in [('history','world_history_1',None),('novel','novel',None),
+                                       ('poetry','novel','poetry')]:
+            with self.subTest(profile=name):
+                manifest['template_profile'] = profile
+                if variant:
+                    manifest['template_variant'] = variant
+                manifest_path.write_text(json.dumps(manifest))
+                archive = self.root/f'{name}.zip'
+                subprocess.run([sys.executable, str(TOOLS/'reader-shelf-register.py'), 'pack',
+                                '--manifest', str(manifest_path), '--archive', str(archive)], check=True)
+                with zipfile.ZipFile(archive) as packaged:
+                    html = packaged.read('reader.html').decode()
+                model = TemplateSource()
+                model.feed(html)
+                self.assertEqual(model.data['figureCardVersion'], 1)
+                self.assertEqual(model.data['entries'][1]['caption'], caption)
+                self.assertEqual(html.count(runtime), 1)
+                self.assertLess(html.index(runtime), html.index('const canonicalFigures='))
+                self.assertNotIn('src="./bookmaker-history-figure.js"', html)
+        source['entries'].pop()
+        source_path.write_text(json.dumps(source))
+        archive = self.root/'text.zip'
+        pack(manifest_path, archive)
+        with zipfile.ZipFile(archive) as packaged:
+            self.assertNotIn(runtime, packaged.read('reader.html').decode())
+
+    def test_caption_ruby_is_bound_to_the_original_during_compile_and_standalone_repack(self):
+        from reader_shelf_template import template_html
+        original = 'data:image/png;base64,Yg=='
+        annotation = {'start':0,'end':1,'base':'春','reading':'はる','sourceScan':1,
+                      'sourceBox':[1,2,4,6],'sourceImageSha256':hashlib.sha256(b'b').hexdigest(),
+                      'reviewStatus':'verified'}
+        figure = {'kind':'image','scan':1,'src':original,'caption':'春','captionRuby':[annotation]}
+        source = {'id':'sample-new','kind':'image','figures':[figure],'originals':[{'scan':1,'src':original}]}
+        manifest = dict(self.manifest, range=[1,1], segments=[{'start':1,'end':1,'part':'p.json'}])
+        compile_figure = lambda: template_html(manifest, lambda _: json.dumps(source).encode())
+        compiled = compile_figure()
+        figure['captionRows'] = [{'text':'春','ruby':[dict(annotation, sourceScan=2)]}]
+        with self.assertRaisesRegex(ValueError, 'ルビ'):
+            compile_figure()
+        standalone = dict(manifest, entry='reader.html')
+        del standalone['segments']
+        path = self.root/'manifest.json'
+        path.write_text(json.dumps(standalone))
+        (self.root/'reader.html').write_bytes(compiled.replace(b'Yg==',b'YQ=='))
+        with self.assertRaisesRegex(ValueError, 'ルビ'):
+            pack(path, self.root/'invalid-caption.zip')
 
     def test_repack_compiled_template_resolves_embedded_original_by_index(self):
         from reader_shelf_template import template_html

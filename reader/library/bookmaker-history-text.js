@@ -20,10 +20,19 @@
     const before = markup.slice(layout, engine);
     let source = markup.slice(engine);
     const a = source.indexOf(start), b = source.indexOf(end,a);
-    if (source.includes(marker) || a < 0 || b <= a || !before.includes(heading) ||
+    const args = 'joinLogicalContinuations,textPart,fitsParts,writePrintedRuby,split';
+    const runtime = marker + '(' + createHistoryPager + ')(' + args +
+      ',verticalReaderSymbols,typeof protectedPageBoundary==="function"?protectedPageBoundary:null);\n';
+    if (source.includes(marker)) {
+      const at = source.indexOf(marker + '(function createHistoryPager(');
+      const nativePager = 'function paginateBlocks(group,start){return bookmakerHistoryTextPager.paginate(group,start);}';
+      if (at < 0 || a <= at || !source.startsWith(nativePager,a) ||
+          !source.slice(at,a).endsWith(')(' + args + ');\n')) return markup;
+      return markup.slice(0,engine) + source.slice(0,at) + runtime + source.slice(a);
+    }
+    if (a < 0 || b <= a || !before.includes(heading) ||
         ![partNode,write,normalize,fits].every(h=>source.indexOf(h)>=0 && source.indexOf(h)===source.lastIndexOf(h)) ||
         !source.slice(a,b).includes('group=joinLogicalContinuations(group);')) return markup;
-    const runtime = marker + '(' + createHistoryPager + ')(joinLogicalContinuations,textPart,fitsParts,writePrintedRuby,split);\n';
     source = source.slice(0,a) + runtime + 'function paginateBlocks(group,start){return bookmakerHistoryTextPager.paginate(group,start);}' + source.slice(b);
     source = source.replace(partNode, "const el=document.createElement(p.type==='heading'?'h2':'p');")
       .replace(write, 'if(!window.BookLayout.decorate(el,p,setVerticalText))bookmakerHistoryTextPager.write(el,p);return el;')
@@ -32,16 +41,37 @@
     return markup.slice(0,layout) + before.replace(heading,heading+size) + source;
   }
 
-  function createHistoryPager(joinBlocks, textPart, fits, writeRuby, split) {
+  function createHistoryPager(joinBlocks, textPart, fits, writeRuby, split, symbols, protectedBoundary) {
     function write(el, part) {
-      // WH1's p and h2 contain the printed text, so Latin, halfwidth digits
-      // and punctuation use the browser's native vertical text orientation.
       const text = part.displayText ?? part.text;
-      if (!part.ruby?.length) { el.textContent = text; return; }
-      const chars = split(text);
-      writeRuby(el, part.ruby, chars.length, (target, lo, hi) => {
-        target.append(document.createTextNode(chars.slice(lo, hi).join('')));
-      });
+      const before = part.before || '', after = part.after || '';
+      const context = before + text + after;
+      // Decide on the full run, even when a ruby base or a page cuts through a numeric token.
+      function appendRun(target, value, start) {
+        let from = 0;
+        for (const digit of value.matchAll(/[0-9]/g)) {
+          if (!symbols.standaloneDigitAt(context,before.length + start + digit.index)) continue;
+          if (from < digit.index) target.append(document.createTextNode(value.slice(from,digit.index)));
+          const span = document.createElement('span');
+          span.style.textOrientation = 'upright';
+          span.style.textCombineUpright = 'all';
+          span.style.webkitTextCombine = 'horizontal';
+          span.textContent = digit[0];
+          target.append(span);
+          from = digit.index + 1;
+        }
+        if (from < value.length) target.append(document.createTextNode(value.slice(from)));
+      }
+      if (!part.ruby?.length) {
+        if (!/[0-9]/.test(text)) { el.textContent = text; return; }
+        el.replaceChildren();
+        appendRun(el,text,0);
+        return;
+      }
+      const offsets = [0];
+      for (const unit of split(text)) offsets.push(offsets[offsets.length - 1] + unit.length);
+      writeRuby(el,part.ruby,offsets.length - 1,(target,lo,hi) =>
+        appendRun(target,text.slice(offsets[lo],offsets[hi]),offsets[lo]));
     }
 
     // The punctuation and numeric boundary rules come from the registered
@@ -82,7 +112,7 @@
      return 0;
     }
 
-    function choose(units, off, maximum, ruby) {
+    function choose(units, off, maximum, ruby, emptyPage) {
       const raw = units.slice(off);
       const text = raw.join('');
       const max = raw.slice(0, maximum).join('').length;
@@ -91,7 +121,17 @@
       let end = 0, chars = 0;
       while (end < maximum && chars + raw[end].length <= limit) chars += raw[end++].length;
       const crossing = ruby?.find(r => r.start < off + end && off + end < r.end);
-      return crossing ? crossing.start - off : end;
+      if (crossing) end = crossing.start - off;
+      if (!protectedBoundary) return end;
+      // Keep the existing punctuation preference, then use the same full-run
+      // word/kinsoku test as the reference template, including across page turns.
+      while (end > 0 && protectedBoundary(units,off + end,true,ruby)) end--;
+      if (!end && emptyPage) {
+        // A word longer than a screen still advances by a measured, ruby-safe run.
+        end = maximum;
+        while (end > 0 && protectedBoundary(units,off + end,false,ruby)) end--;
+      }
+      return end;
     }
 
     function paginate(group, start) {
@@ -119,7 +159,7 @@
           }
           const length = block.units.slice(off, off + lo).join('').length;
           if (parts.length && (length < 6 || block.type === 'heading')) { flush(); continue; }
-          let cut = choose(block.units, off, lo, block.ruby);
+          let cut = choose(block.units, off, lo, block.ruby, parts.length === 0);
           if (!cut && parts.length) { flush(); continue; }
           if (!cut) {
             const initialRuby = block.ruby?.find(r=>r.start<=off && off<r.end);

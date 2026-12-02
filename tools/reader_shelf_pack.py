@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote_to_bytes
 
-from reader_shelf_template import validate_source_ruby
+from reader_shelf_template import validate_source_ruby, validate_figure_ruby
 
 FLOW = 'structured-scan-flow-v1'
 
@@ -236,7 +236,7 @@ def standalone_reviews(m, read_bytes):
         # Keep opaque legacy readers byte-identical. When the standalone edition
         # declares block ruby in literal bookdata, audit it even without seams.
         raw = read_bytes(m['entry'])
-        if not re.search(rb'"ruby"\s*:', raw):
+        if not re.search(rb'"(?:ruby|captionRuby|printedRuby)"\s*:', raw):
             return ranges, declared, []
         parser = TemplateSource()
         parser.feed(raw.decode('utf-8-sig'))
@@ -265,6 +265,8 @@ def standalone_reviews(m, read_bytes):
     entries = ([{'kind':'text','scan':p['scan'],'blocks':p['blocks']} for p in data['pages']]
                if 'pages' in data else template_entries(data))
     for e in entries:
+        if e['kind'] == 'image' and data.get('figureCardVersion') == 1:
+            validate_figure_ruby(e, original_sha)
         if e['kind'] != 'text':
             continue
         for b in e.get('blocks', [e]):

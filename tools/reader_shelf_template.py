@@ -10,7 +10,9 @@ from mimetypes import guess_type
 from pathlib import Path, PurePosixPath
 import re
 
-TEMPLATE = Path(__file__).resolve().parents[1] / 'templates/reader/v2'
+SITE_ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = SITE_ROOT / 'templates/reader/v2'
+FIGURE_CARD = SITE_ROOT / 'reader/library/bookmaker-history-figure.js'
 ASSET_TABLE = ';\n(()=>{const assets='
 ASSET_BINDINGS = (';for(const row of [...READER_BOOK.originals,...(READER_BOOK.entries||READER_BOOK.figures||[])])'
                   'if(row.assetIndex!==undefined)row.src=assets[row.assetIndex];})();')
@@ -21,10 +23,13 @@ PREVIOUS_ASSET_SHA = {
     'poetry.css': {'12a88e6f18017ddbe195d991e3382a4bb5033bc35fb13dd971ce14e21eb42107',
                    '64e27db9b6ecb25b40ba0a0a94f9f4d06dc08561af7898fd20b17fff86bffefe'},
     'poetry.js': {'2dab1f7935ca8a40096e6a0d640ecac5cddc2481522a9cb7f897c8d8fe12175f'},
-    'poetry-reader.js': {'30925d6f6bce0bbdd80cd17ddb6c8eddf4c7b16e1149600c353dff6d7cb4fdd0'},
-    'standard.js': {'aa50214094838cff85f5ace542e03d55d7703886d42557e44e4308d83a39f31c',
+    'poetry-reader.js': {'4d231340155e275f33038dce4b9d0c8ec1b23ad86a019f712c2bc074c3c22f8e',
+                         '30925d6f6bce0bbdd80cd17ddb6c8eddf4c7b16e1149600c353dff6d7cb4fdd0'},
+    'standard.js': {'7003a98fb29c4484b318580a2acc19e6b289b4a846f675da7069da47e32e156b',
+                    'aa50214094838cff85f5ace542e03d55d7703886d42557e44e4308d83a39f31c',
                     'b1e1fa8389b602934131725b9e6cfab85687ef24fd24977e4e262a4bc3960769'},
-    'novel.js': {'bb3e9d9674e9edc6fa440528ccfcc4b746a371c572fa55004c3dce0e49cac250',
+    'novel.js': {'cd8d7b1df35142953173c25f610e573a6ffc0c3f38d029c3b295cf78aaa049b8',
+                 'bb3e9d9674e9edc6fa440528ccfcc4b746a371c572fa55004c3dce0e49cac250',
                  'dc7ffb8fc36d4b6d87e7c15bb65d34f34b47d57d22501d74d354a0022b649abc'},
 }
 
@@ -95,6 +100,8 @@ def verified_template(html, profile, part, read_bytes):
         def script(match):
             attrs, code = match.groups()
             if re.search(r'\btype=["\x27]application/json["\x27]',attrs,re.I) or re.fullmatch(r'\s*window\.READER_BOOK\s*=\s*\{.*\}\s*;?\s*',code,re.S):
+                return ''
+            if attrs.strip() == 'data-reader-figure-card="1"' and code.strip() == FIGURE_CARD.read_text().strip():
                 return ''
             for file in scripts:
                 if not attrs.strip() and (code.strip() == (TEMPLATE/file).read_text().strip()
@@ -265,6 +272,31 @@ def validate_source_ruby(block, original_sha, *, poetry=False):
         ends[side] = end
 
 
+def validate_figure_ruby(figure, original_sha):
+    """Bind each displayed figure reading to its exact source image and source text."""
+    scan = figure['scan']
+
+    def check(row, text, ruby):
+        if ruby is None:
+            return
+        n = row.get('scan', scan)
+        if type(n) is not int or not isinstance(text, str):
+            raise ValueError('図版ルビの原本番号・親文字が不正です')
+        validate_source_ruby({'type':'body', 'text':text, 'ruby':ruby, 'scan':n},
+                             original_sha(n) if ruby else None)
+
+    check(figure, figure.get('caption', ''), figure.get('captionRuby'))
+    for field in ('sourceHeadingRows', 'sourceLayoutRows', 'captionRows'):
+        rows = figure.get(field)
+        if rows is None:
+            continue
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError('図版の原本行は配列で指定してください')
+        for row in rows:
+            ruby = row.get('printedRuby')
+            check(row, row.get('text'), row.get('ruby') if ruby is None else ruby)
+
+
 def template_html(manifest, read_bytes):
     """read_bytes resolves safe archive-root paths. Source block ordinals are local to a scan."""
     profile = manifest['template_profile']
@@ -404,6 +436,11 @@ def template_html(manifest, read_bytes):
     book = {'id':manifest['bookId'], 'title':manifest['title'], 'totalScans':manifest['range'][1],
             'kind':mode, 'status':manifest.get('status') or '読書版', field:stream,
             'originals':[{'scan':n,'assetIndex':i} for n,i in sorted(originals.items())]}
+    figures = [row for row in stream if row['kind'] == 'image']
+    if figures:
+        book['figureCardVersion'] = 1
+        for figure in figures:
+            validate_figure_ruby(figure, lambda scan: original_hashes.get(originals.get(scan)))
     if poetry:
         book['templateVariant'] = 'poetry'
     # Store each private image only once even when it serves as both a plate and an original.
@@ -429,6 +466,10 @@ def template_html(manifest, read_bytes):
     scripts = ('novel-dialogue.js','novel.js') if novel else ('standard.js',)
     if poetry:
         scripts = ('novel-dialogue.js','poetry.js','poetry-reader.js')
+    if 'figureCardVersion' in book:
+        first_script = f'<script src="./{scripts[0]}"></script>'
+        shell = shell.replace(first_script, '<script data-reader-figure-card="1">\n' +
+                              FIGURE_CARD.read_text() + '\n</script>\n' + first_script, 1)
     for f in scripts:
         shell = shell.replace(f'<script src="./{f}"></script>',
                               '<script>\n'+(TEMPLATE/f).read_text()+'\n</script>')

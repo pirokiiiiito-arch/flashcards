@@ -24,9 +24,176 @@
     return cover;
   }
 
+  // A heading printed over the first article title occupies the same original
+  // page. Older exports unconditionally inserted another break before that title.
+  function preparePrintedBoundaries(book, checkedFlush, joined, suppressed) {
+    const rows=book.entries, deferred=new Set();
+    const adjacent=(a,b)=>Array.isArray(a?.sourceRef) && Array.isArray(b?.sourceRef) &&
+      a.scan===b.scan && a.sourceRef[0]===a.scan && b.sourceRef[0]===b.scan &&
+      a.sourceRef[1]+1===b.sourceRef[1];
+    for (let i=1;i<rows.length;i++) {
+      const row=rows[i], prior=rows[i-1];
+      if (row.kind==='break' && i+2<rows.length) {
+        const title=rows[i+1],body=rows[i+2];
+        if (!row.manual && prior.kind==='text' && prior.type==='heading' &&
+            title.kind==='text' && title.type==='heading' && body.type==='body' &&
+            adjacent(prior,title) && adjacent(title,body) && prior.sourceRef[1]===0 &&
+            prior.sourceHeadingId===prior.id && title.sourceHeadingId===title.id &&
+            prior.level>title.level && title.level===1 && prior.text.trim().length<=12 &&
+            prior.text.trim().length<title.text.trim().length &&
+            !/^(?:第[0-9０-９一二三四五六七八九十百]+[章部編巻]|chapter\s|part\s)/iu.test(prior.text.trim())) {
+          suppressed.add(row);
+          title.continuesHeading=true;
+        }
+        continue;
+      }
+      // A checked flush continuation existed on the original print; a drawing
+      // was interleaved only in the exported sequence of entries.
+      if (row.type!=='body' || prior.kind!=='image' || !checkedFlush.has(row)) continue;
+      let j=i-1;
+      while (j>=0 && rows[j].kind==='image' && rows[j].scan===row.scan &&
+             !rows[j].deferUntilContinuation) j--;
+      const before=rows[j];
+      if (j===i-1 || before?.type!=='body' || !adjacent(before,row) ||
+          /[。！？!?][」』）)]*\s*$/u.test(before.text)) continue;
+      joined.add(row);
+      for (let k=j+1;k<i;k++) {
+        rows[k].deferUntilContinuation=true;
+        deferred.add(rows[k].id);
+      }
+    }
+    return deferred;
+  }
+
+  // A bookmark predating the repaired reading order still refers to the
+  // original numeric coordinate. Translate the spans of moved pages only.
+  function locateDeferredPages(pages,items,blocks,figures,deferred) {
+    const isNew=item=>item.kind==='image' && deferred.has(figures[item.figure].id);
+    if (!pages.length || !deferred.size || !items.some(isNew)) return pages;
+    function readingOrder(includeNew) {
+      const order=[],waiting=[];
+      for (const item of items) {
+        if (item.kind==='image' && item.deferUntilContinuation && (includeNew || !isNew(item))) {
+          waiting.push(item); continue;
+        }
+        if (waiting.length && !(item.kind==='text' && blocks[item.block].sourceJoined)) {
+          order.push(...waiting);waiting.length=0;
+        }
+        if (item.kind!=='break') order.push(item);
+      }
+      return order.concat(waiting);
+    }
+    const length=item=>item.kind==='text' ? blocks[item.block].units.length :
+      Math.max(1,figures[item.figure].units.length);
+    let at=pages[0].start;
+    const old=new Map();
+    for (const item of readingOrder(false)) { old.set(item,at);at+=length(item); }
+    const spans=[];at=pages[0].start;
+    for (const item of readingOrder(true)) {
+      const delta=old.get(item)-at, end=at+length(item),last=spans.at(-1);
+      if (last && last.delta===delta) last.end=end;
+      else spans.push({start:at,end,delta});
+      at=end;
+    }
+    for (const page of pages) {
+      const ranges=page.figureSourceRanges || [[page.start,page.end]];
+      let changed=false;
+      const mapped=[];
+      for (const [a,b] of ranges) for (const span of spans) {
+        const lo=Math.max(span.start,a),hi=Math.min(span.end,b);
+        if (lo<hi) { mapped.push([lo+span.delta,hi+span.delta]);changed ||= span.delta!==0; }
+      }
+      if (changed) page.figureSourceRanges=mapped;
+    }
+    return pages;
+  }
+
+  // Registration can verify that physical horizontal rows are inside one existing
+  // illustration. Move that same illustration to the rows, without moving headings.
+  function bindSourceTables(book, groups) {
+    const tables=new Map();
+    if (!Array.isArray(groups) || !groups.length || !Array.isArray(book.entries)) return tables;
+    const segmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter('ja',{granularity:'grapheme'}) : null;
+    const length=text=>segmenter ? Array.from(segmenter.segment(text)).length : Array.from(text).length;
+    for (const group of groups) {
+      const entries=book.entries, ids=group?.rowIds;
+      if (!Array.isArray(ids) || !ids.length || new Set(ids).size!==ids.length) continue;
+      const wanted=new Set([...ids,group.figureId]), found=new Map();
+      for (let i=0;i<entries.length;i++) {
+        const id=entries[i].id;
+        if (wanted.has(id)) found.set(id, found.has(id) ? -1 : i);
+      }
+      const first=found.get(ids[0]), last=found.get(group.figureId);
+      if (!(first>=0 && last>=first+ids.length) || !ids.every((id,j)=>found.get(id)===first+j)) continue;
+      const figure=entries[last],rows=entries.slice(first,first+ids.length);
+      const following=entries.slice(first+ids.length,last);
+      if (figure.kind!=='image' || figure.caption || figure.captionRows?.length || figure.sourceTableRows ||
+          figure.deferUntilContinuation || figure.sourceLayoutRows || figure.sourceHeadingRows?.length ||
+          !rows.every(r=>r.kind==='text' && r.type==='body' && r.scan===figure.scan && r.text && !r.joinPrevious) ||
+          following.some(r=>r.kind!=='break' && (r.kind!=='text' || r.scan!==figure.scan))) continue;
+      const moved={...figure,figureKind:'表',sourceTableRows:rows,caption:rows.map(r=>r.text).join('')+'\n'};
+      const ruby=[];
+      let offset=0;
+      for (const row of rows) {
+        for (const span of row.printedRuby || row.ruby || []) {
+          ruby.push({...span,start:offset+span.start,end:offset+span.end});
+        }
+        offset+=Array.from(row.text).length;
+      }
+      if (ruby.length) moved.captionRuby=ruby;
+      entries.splice(first,last-first+1,moved,...following);
+      // The terminal newline reserves the former captionless picture's one point.
+      tables.set(figure.id,following.reduce((n,r)=>n+(r.kind==='text'?length(r.text):0),0));
+    }
+    return tables;
+  }
+
+  // Before moving the crop the eight (or more generally N) rows were followed
+  // by prose, then a single picture point. Captions keep their original points.
+  // Only that one picture point and the intervening prose need displacement.
+  function locateTablePages(pages,flow,blocks,figures,tables,sourcePoint) {
+    if (!tables?.size) return pages===null ? sourcePoint : pages;
+    if (!tables.offsets) {
+      tables.offsets=[];
+      let at=0;
+      for (const item of flow) {
+        if (item.kind==='text') at+=blocks[item.block].units.length;
+        if (item.kind!=='image') continue;
+        const figure=figures[item.figure];
+        at+=Math.max(1,figure.units.length);
+        const following=tables.get(figure.id);
+        if (following>0) tables.offsets.push({marker:at-1,old:at-1+following});
+      }
+    }
+    if (pages===null) {
+      for (const {marker,old} of tables.offsets) {
+        if (sourcePoint===old) return marker;
+        if (marker<=sourcePoint && sourcePoint<old) return sourcePoint+1;
+      }
+      return sourcePoint;
+    }
+    for (const page of pages) {
+      let ranges=page.figureSourceRanges || [[page.start,page.end]];
+      for (const {marker,old} of tables.offsets) {
+        if (!ranges.some(([a,b])=>a<=old && marker<b)) continue;
+        const mapped=[];
+        for (const [a,b] of ranges) {
+          if (a<marker) mapped.push([a,Math.min(b,marker)]);
+          if (a<=marker && marker<b) mapped.push([old,old+1]);
+          const lo=Math.max(a,marker+1),hi=Math.min(b,old+1);
+          if (lo<hi) mapped.push([lo-1,hi-1]);
+          if (b>old+1) mapped.push([Math.max(a,old+1),b]);
+        }
+        ranges=mapped;
+        page.figureSourceRanges=ranges;
+      }
+    }
+    return pages;
+  }
+
   // The exported OCR rows stay available verbatim in the original comparison.
   // Only the native paginator receives these source-checked display boundaries.
-  function prepareLegacyText(book) {
+  function prepareLegacyText(book,prepareBoundaries) {
     const continuations = new WeakSet();
     const unindented = new WeakSet();
     const suppressedBreaks = new Set();
@@ -201,9 +368,10 @@
       suppressedBreaks.add(gap);
       if (order === 2 && row.text.length === 6 && row.text[0] === 'F') printedHeading = row;
     }
+    const deferred=prepareBoundaries ? prepareBoundaries(book,unindented,continuations,suppressedBreaks) : new Set();
     if (suppressedBreaks.size) book.entries = book.entries.filter(row => !suppressedBreaks.has(row));
     return {
-      continuations, unindented,
+      continuations, unindented, deferred,
       correctHeading(row, part) {
         if (row === printedHeading && !part.continued && part.displayText?.[0] === 'F') {
           part.displayText = 'P' + part.displayText.slice(1);
@@ -402,6 +570,13 @@
   }
 
   function apply(markup, sha256) {
+    const lazy='const group = groups.find(g => g.end > point) || groups.at(-1);';
+    if (markup.includes('<meta name="bookmaker-native-tables" content="1">') &&
+        markup.includes('const bookmakerNativeTablePages=') && markup.includes('const bookmakerNativeTables=') &&
+        markup.includes(lazy)) {
+      markup=markup.replace(lazy,'const lookup=shownPage ? point : bookmakerNativeTablePages(null,flow,blocks,figures,bookmakerNativeTables,point);\n' +
+        lazy.replace('g.end > point','g.end > lookup'));
+    }
     const legacy = sha256 === 'b9a4bf14bf267ff042fa488c38235eeb0e81dc4d0c8b2f9b0690e257406b35e2';
     const hook = 'window.BookLayout = (() => {', start = markup.lastIndexOf(hook);
     if (start < 0 || markup.lastIndexOf('const paintSheetCaption = ', start) >= 0) return markup;
@@ -423,7 +598,25 @@
     const paragraph = "      el.classList.add('book-paragraph');";
     const join = 'sourceJoined:b.joinPrevious===true';
     if (legacy && reader.includes(heading) && reader.includes(paragraph) && reader.includes(join)) {
-      init += 'const bookmakerLegacyText = (' + prepareLegacyText + ')(window.READER_BOOK);\n';
+      const remap='releaseDeferred();flush();return out;';
+      const canReflow=reader.includes(remap) && reader.includes('deferUntilContinuation:entry.deferUntilContinuation===true');
+      init += 'const bookmakerLegacyText = (' + prepareLegacyText + ')(window.READER_BOOK,' +
+        (canReflow ? '('+preparePrintedBoundaries+')' : 'null') + ');\n';
+      if (canReflow) {
+        init += 'const bookmakerDeferredPositions=('+locateDeferredPages+');\n';
+        // Original 27: all eight rows were independently located inside this
+        // crop. Both adjacent headings and every row outside the crop stay in flow.
+        const group={figureId:'p00027-f001',rowIds:Array.from({length:8},(_,i)=>
+          'p00027-l'+String(i+2).padStart(3,'0'))};
+        init += 'const bookmakerTables=('+bindSourceTables+')(window.READER_BOOK,'+JSON.stringify([group])+');\n' +
+          'const bookmakerTablePositions=('+locateTablePages+');\n';
+        reader=reader.replace('for (const cap of row.captionRows || [])',
+          'for (const cap of row.sourceTableRows || row.captionRows || [])');
+        reader=reader.replace(remap,'releaseDeferred();flush();return bookmakerTablePositions(bookmakerDeferredPositions(out,' +
+          'typeof items==="undefined"?flow:items,blocks,figures,bookmakerLegacyText.deferred),flow,blocks,figures,bookmakerTables);');
+        reader=reader.replace(lazy,'const lookup=shownPage ? point : bookmakerTablePositions(null,flow,blocks,figures,bookmakerTables,point);\n' +
+          lazy.replace('g.end > point','g.end > lookup'));
+      }
       reader = reader.replace(heading, heading + '\n      bookmakerLegacyText.correctHeading(row, p);')
         .replace(paragraph, paragraph + "\n      if (bookmakerLegacyText.unindented.has(row)) el.classList.add('continued');")
         .replaceAll(join, join + '||bookmakerLegacyText.continuations.has(b)');
@@ -435,7 +628,7 @@
       signature.replace('function caption(', 'function paintNativeCaption('));
   }
 
-  const api = {apply};
+  const api = {apply, locateDeferredPages, bindSourceTables, locateTablePages};
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.BookmakerFigures = api;
 })(typeof window === 'object' ? window : null);

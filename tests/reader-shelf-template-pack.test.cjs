@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const {readFileSync}=require('node:fs');
 const {createHash}=require('node:crypto');
 const test=require('node:test');
 const {spawnSync}=require('node:child_process');
@@ -121,4 +122,26 @@ test('the complete source presentation of the shipped image-only reader is accep
  const {book,standardEngine}=JSON.parse(res.stdout);
  assert.ok(standardEngine);assert.equal(book.kind,'image');
  assert.equal(book.figures[0].caption,'駅の原図。');
+});
+
+
+test('a second reflow while the first image decodes keeps the restored source row',()=>{
+ const pages=[
+  {start:0,figureSourceRanges:[[0,4],[8,12]]},
+  {start:8,figureSourceRanges:[[4,8],[12,16]]}
+ ];
+ const held=5;
+ const owns=(p,point)=>p.figureSourceRanges.some(([start,end])=>start<=point&&point<end);
+ const card={
+  pointForPage:(p,point)=>owns(p,point)?point:p.figureSourceRanges[0][0],
+  pageForPoint:(all,point)=>all.findIndex(p=>owns(p,point))
+ };
+ for(const engine of ['standard.js','novel.js','poetry-reader.js']){
+  const source=readFileSync(path.resolve(__dirname,'../templates/reader/v2',engine),'utf8');
+  const begin=source.indexOf('function pageAt(point){'),end=source.indexOf('let shownPage=',begin);
+  assert.ok(begin>0&&end>begin,engine);
+  const lookup=new Function('pages','pendingPaint','shownPage','canonicalFigures','readStored','initialPosition',
+   source.slice(begin,end)+'\nreturn pageAt;')(pages,{page:pages[1]},null,card,()=>({point:held}),null);
+  assert.equal(lookup(pages[1].start),1,engine);
+ }
 });

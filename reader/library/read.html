@@ -1453,6 +1453,9 @@ async function loadBook(file,shouldSave=true){
      markup=window.BookmakerFigures.apply(markup,m.sha256);
      markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;
      markup=window.BookmakerHistoryText.apply(markup);
+    }else if(m.template_profile==='novel' && m.originalImageHandling==='blob-v1' &&
+             markup.includes('<meta name="bookmaker-figure-layout" content="1">')){
+     markup=window.BookmakerHistoryFigure?.apply(markup) ?? markup;
     }
     // BEGIN BookMaker history body geometry
     if(m.template_profile==='world_history_1' && m.originalImageHandling==='blob-v1' &&

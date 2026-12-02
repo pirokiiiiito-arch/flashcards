@@ -35,7 +35,7 @@ test('card rules remain synchronized with the published WH1 audited figure geome
   for(const rule of rules) assert.ok(source.includes(rule.replace('max-height:560px','max-height:604px')),rule);
 });
 
-function harness(capacity=20,bitmap) {
+function harness(capacity=20,bitmap,noHistoryStyle=false) {
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
 
   const ids=new Map(),styledWords=[];
@@ -66,10 +66,15 @@ function harness(capacity=20,bitmap) {
   }
   const canvas={getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({data:bitmap?.rgba})})};
   const document={head:element(),body:element(),baseURI:'https://example.test/',createElement:tag=>tag==='canvas'?canvas:element(),
-    createTreeWalker(el){let next=el.textNode;return {nextNode(){const value=next;next=null;return value;}};},
+    createTreeWalker(el){
+      const collect=node=>node.textNode?[node.textNode]:node.children.flatMap(collect);
+      const nodes=collect(el);let at=0;
+      return {nextNode:()=>nodes[at++]||null};
+    },
     createRange:()=>({selectNodeContents(){},getClientRects:()=>[],setStart(n,i){this.node=n;this.first=i;},
       setEnd(n,i){this.last=i;},surroundContents(span){styledWords.push([span.className,this.node.data.slice(this.first,this.last)]);}}),
-    getElementById(id){if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
+    getElementById(id){if(noHistoryStyle && id==='bookmaker-history-body')return null;
+      if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
   const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
   const context={window,document,Intl};
   if(bitmap){
@@ -83,7 +88,7 @@ function harness(capacity=20,bitmap) {
     window.dispatchEvent=e=>bitmap.updates.push(e.detail);
   }
   vm.runInNewContext(source,context);
-  return {document,split,styledWords,install:window.BookmakerHistoryFigure.install};
+  return {document,split,styledWords,install:window.BookmakerHistoryFigure.install,installCanonical:window.BookmakerHistoryFigure.installCanonical};
 }
 
 test('promoted title points, Unicode graphemes and the terminal image point remain addressable',()=>{
@@ -395,3 +400,182 @@ test('scopes a Latin wrap exception to the first word beside a list number',()=>
   styledWords.length=0;card.show(pages[0]);
   assert.deepEqual(styledWords,[['bookmaker-first-word','Aster'],['bookmaker-first-word','AsteraceaeAsteraceae']]);
 });
+
+test('restores O-shaped zero only in a uniquely supported numbered figure marker',()=>{
+  function render(texts,route='attached') {
+    const {split,install,document}=harness(22);
+    const separator=route==='readable'?'':'\n',caption=texts.join(separator);
+    const f={id:'plant-series',scan:4,title:'花の分布',caption,units:split(caption)};
+    const entry={id:f.id,kind:'image'};
+    if (route==='numberedLegend') entry.numberedLegend=true;
+    else entry.captionRows=texts.map(text=>({type:'caption',text}));
+    if (route==='readable') {
+      let start=0;
+      f.readablePlate={lines:texts.map(text=>{
+        const end=start+split(text).length,line={start,end};start=end;return line;
+      })};
+    }
+    const card=install({entries:[entry]},[f],split,x=>x,()=>{});
+    const pages=card.paginate(0,51);
+    const actual=pages.map(p=>{card.show(p);return document.getElementById('figure-caption').textContent;}).join('');
+    assert.equal(pages.map(p=>p.caption).join(''),caption);
+    assert.equal(pages.at(-1).end,51+split(caption).length);
+    assert.deepEqual(f.units,split(caption));
+    return actual;
+  }
+  const texts=['O1春','02夏','03秋','04冬','05葉','06枝','O7芽','08花','09種','10実','40:記録'];
+  for (const route of ['attached','readable','numberedLegend']) {
+    const expected=['01　春','02　夏','03　秋','04　冬','05　葉','06　枝','07　芽','08　花','09　種','10　実','40:記録'];
+    assert.equal(render(texts,route),expected.join(route==='readable'?'':'\n'));
+  }
+  assert.ok(render(['Ｏ１：春','０２夏','０３秋','０４冬','０５葉']).startsWith('０１：春'));
+  assert.ok(render(['O1: Spring','02夏','03秋','04冬','05葉']).startsWith('01: Spring'));
+  for (const list of [
+    ['O1春','O2夏','O3秋','O4冬'],
+    ['O1春','02夏','03秋'],
+    ['O1春','02夏','03秋','04冬','P5葉'],
+    ['O1春','02夏','03秋','04冬','01別の観察'],
+    ['O1春','03秋','04冬','05葉','06枝'],
+    ['O1春','2夏','3秋','4冬','5葉'],
+    ['O1-A','02:B','03:C','04:D','05:E'],
+  ]) assert.ok(render(list).startsWith(list[0]),list.join(','));
+});
+
+
+test('adapts an opted-in BookMaker novel or poetry figure while retaining its text and source-selection engine',()=>{
+  const marker='<meta name="bookmaker-figure-layout" content="1">';
+  const layout='window.BookLayout = (() => {})();\n';
+  for (const type of ['Novel-only engine fork of WH1 standard reader v2','Poetry variant of the v2 vertical reader']) {
+    const poetry=type.startsWith('Poetry');
+    const native='/* '+type+' */\n'+
+      'function paginateOneFigure(i,start){return [];}\nfunction paginateAll(){return paginateGenres();}\n'+
+      'function setFigure(p,image){keepDecodedImage();\n'+
+      " $('figure-caption-label').textContent=f.title;\n BookLayout.caption(caption,f,0,'',write);\n" +
+      " $('figure-stage').classList.toggle('no-caption',!f.caption);\n}\n"+
+      'function pageAt(point){return 0;}function rebuild(){nativeText();}\n'+
+      'function persist(){const v={point:p.start,scan:'+(poetry?'selectedSourceScan||':'')+'p.scan,font,updatedAt:Date.now()};}\n'+
+      (poetry?'function selectPageSource(scan){selectedSourceScan=scan;}':'function readPoint(){return held.point;}');
+    assert.equal(api.apply(layout+native),layout+native);
+    const changed=api.apply(marker+layout+native);
+    assert.match(changed,/historyFigureCard\.show\(p\);/);
+    assert.match(changed,/function figureSourcePoint\(/);
+    assert.match(changed,/function paginateAll\(\)\{return paginateGenres\(\);\}/);
+    assert.match(changed,/keepDecodedImage\(\);/);
+    assert.equal(changed.match(/function readPoint\(/g).length,1);
+    if(poetry)assert.match(changed,/function selectPageSource\(scan\)\{selectedSourceScan=scan;\}/);
+    assert.equal(api.apply(changed),changed);
+  }
+});
+
+for(const mode of ['mixed','image']) {
+  test('canonical '+mode+' figures share the card, original anchors and verified row formatting without BookLayout',()=>{
+    const {document,split,installCanonical}=harness(14);
+    const scan=7,raw=['01 花','04：梅','02並木','05桜','の続き','03蓮','06菊'];
+    const rows=raw.map((text,i)=>({kind:'text',type:'body',scan,id:'row'+i,text}));
+    rows[2].ruby=[{start:2,end:4,reading:'なみき'}];
+    const image={kind:'image',id:'garden',scan,sourceHeadingRows:[{kind:'text',type:'heading',scan,text:'園内'}],
+      sourceLayoutRows:rows,sourceLegendContinuations:[{rowId:'row4',parentId:'row2'}]};
+    const empty={kind:'image',id:'cover',scan:1,caption:''};
+    const book=mode==='image'?{kind:mode,figures:[image,empty]}:{kind:mode,entries:[{kind:'text',scan:6,text:'序文'},image,empty]};
+    const figs=[image,empty].map(r=>({id:r.id,scan:r.scan,title:r.id,caption:'',units:[]}));
+    const rubyPaint=[];
+    const write=(el,value,part)=>{el.textContent=value;rubyPaint.push(part.ruby.map(r=>r.reading));};
+    const card=installCanonical(book,figs,split,x=>x,write,row=>row.ruby);
+    const start=99,pages=card.paginate(0,start);
+    assert.equal(pages[0].start,start);
+    assert.equal(pages.at(-1).end,start+split('園内'+raw.join('')).length+1);
+    const seen=[];
+    for(const [i,page] of pages.entries()) {
+      card.show(page);
+      seen.push(document.getElementById('figure-caption').textContent);
+      const point=page.figureSourceRanges.at(-1)[1]-1;
+      assert.equal(card.pageForPoint(pages,point),i);
+      assert.equal(card.pointForPage(page,point),point);
+      assert.equal(card.pointForPage(page,null),page.figureSourceRanges[0][0]);
+    }
+    assert.equal(seen.join(''),'01 花02　並木の続き03　蓮04：梅05　桜06　菊');
+    assert.ok(rubyPaint.some(readings=>readings.includes('なみき')));
+    const cover=card.paginate(1,pages.at(-1).end);
+    assert.equal(cover.length,1);
+    assert.equal(cover[0].end,cover[0].start+1);
+    assert.equal(cover[0].caption,'');
+    assert.equal(card.pageForPoint(pages,cover[0].start),-1);
+    assert.equal(card.pointForPage(cover[0],null),cover[0].start);
+  });
+}
+
+test('canonical unmarked newline captions retain original spaces and identify numbered labels across screens',()=>{
+  const {document,split,installCanonical}=harness(15);
+  const caption='01花\n02:梅\n03 桜\n04竹';
+  const f={id:'figure-1',scan:1,title:'庭',caption,units:split(caption)};
+  const card=installCanonical({kind:'image',figures:[{scan:1,caption}]},[f],split,x=>x,()=>{},()=>[]);
+  const pages=card.paginate(0,0);
+  const visible=pages.map(p=>{card.show(p);return document.getElementById('figure-caption').textContent;}).join('');
+  assert.equal(visible,'01　花\n02:梅\n03 桜\n04　竹');
+  assert.equal(f.caption,caption);
+});
+
+
+test('uses separate measured figure and text viewports, restoring the active genre surface before painting',()=>{
+  const {document,split,installCanonical}=harness(20,null,true);
+  const f={id:'garden',scan:1,title:'庭',caption:'花',units:['花']};
+  const card=installCanonical({kind:'image',figures:[f]},[f],split,x=>x,()=>{},()=>[]);
+  const text=document.getElementById('text-flow'),stage=document.getElementById('figure-stage');
+  const sheet=document.getElementById('sheet'),copy=document.getElementById('measure-sheet');
+  const sizes={};
+  copy.style.setProperty=(name,value)=>{sizes[name]=value;};
+  sheet.getBoundingClientRect=()=>stage.hidden?{width:560,height:480}:{width:520,height:500};
+  for(const textPage of [true,false]){
+    text.hidden=!textPage;stage.hidden=textPage;
+    card.syncMeasure();
+    assert.equal(text.hidden,!textPage);
+    assert.equal(stage.hidden,textPage);
+    assert.equal(copy.classList.contains('bookmaker-separate-measures'),true);
+    assert.deepEqual(sizes,{'--bookmaker-text-width':'560px','--bookmaker-text-height':'480px',
+      '--bookmaker-figure-width':'520px','--bookmaker-figure-height':'500px'});
+  }
+});
+
+
+for(const canonical of [false,true]){
+  test('preserves exact horizontal table rows, physical artwork and the original bookmark span: '+(canonical?'canonical':'native'),()=>{
+    const {install,installCanonical,split,document}=harness(11);
+    const scan=4,raw=['O1桃','02白梅','03:青竹','1.5 cm','葉　の  幅'];
+    const rows=raw.map((text,i)=>({kind:'text',type:'body',id:'r'+i,scan,text}));
+    rows[1].ruby=[{start:2,end:4,reading:'はくばい'}];
+    const caption=raw.join('')+'\n';
+    const entries=['bare','art'].map(id=>({kind:'image',id,scan,figureKind:'表',sourceTableRows:rows,caption}));
+    // A mismatched ledger cannot create or remove a line of source text.
+    entries.push({...entries[1],id:'mismatch',sourceTableRows:rows.slice(1)});
+    const figs=entries.map(r=>({id:r.id,scan,title:'季節の記録',caption,units:split(caption),
+      source:r.id==='bare'?null:'saved-crop'}));
+    const book={kind:'mixed',entries,originals:[{scan,src:'saved-full-scan'}]};
+    const readings=[];
+    const write=(el,value,part)=>{el.textContent=value;readings.push(...part.ruby.map(r=>r.reading));};
+    const normalize=s=>s.replaceAll('.', '。').replaceAll('O','0');
+    const card=canonical?installCanonical(book,figs,split,normalize,write,row=>row.ruby):
+      install(book,figs,split,normalize,write);
+    for(const [i,f] of figs.slice(0,2).entries()){
+      const start=37,pages=card.paginate(i,start);
+      assert.ok(pages.length>1);
+      assert.deepEqual(Array.from(pages.flatMap(p=>p.figurePieces.map(r=>r.text))),raw);
+      assert.equal(pages[0].start,start);
+      assert.equal(pages.at(-1).end,start+f.units.length);
+      const ownership=new Array(f.units.length).fill(0);
+      for(const p of pages){
+        card.show(p);
+        const view=document.getElementById('figure-stage').children[0];
+        assert.equal(view.children[1].hidden,!f.source);
+        assert.equal(view.children[2].hidden,!f.source);
+        assert.equal(document.getElementById('figure-caption').textContent,p.figurePieces.map(r=>r.text).join(''));
+        for(const [a,b] of p.figureSourceRanges)for(let k=a;k<b;k++)ownership[k-start]++;
+      }
+      assert.ok(ownership.every(count=>count===1));
+      assert.equal(f.caption,caption);
+      assert.equal(card.tableOriginal(f),'saved-full-scan');
+    }
+    assert.equal(card.tableOriginal(figs[2]),undefined);
+    assert.ok(card.paginate(2,0).every(p=>!p.figurePieces));
+    if(canonical)assert.ok(readings.includes('はくばい'));
+  });
+}

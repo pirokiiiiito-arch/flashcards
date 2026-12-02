@@ -331,3 +331,87 @@ test('only applies to the authenticated legacy edition or exact v17 engine, once
     assert.equal(apply(corrected,hash),corrected);
   }
 });
+
+test('a side figure preserves a checked printed continuation and all preexisting source coordinates',()=>{
+  const text=(scan,id,n,value,type='body',level)=>({kind:'text',scan,id,type,sourceRef:[scan,n],text:value,
+    ...(level?{level,sourceHeadingId:id}:{})});
+  const rows=[
+    text(23,'p00023-l056',53,'庭の春と'),
+    {kind:'image',id:'side',scan:23,caption:'見取り図',src:'crop'},
+    text(23,'p00023-l058',54,'夏の花。'),
+    {kind:'break'},
+    text(25,'country',0,'アジア','heading',2),
+    {kind:'break'},
+    text(25,'title',1,'春の花々について','heading',1),
+    text(25,'body',2,'緑の葉。'),
+  ];
+  const window={READER_BOOK:{entries:structuredClone(rows)}};
+  const source=rowEngine+`
+window.testMap=bookmakerDeferredPositions;
+function unused(entry){return {deferUntilContinuation:entry.deferUntilContinuation===true};}
+function unusedReturn(){releaseDeferred();flush();return out;}`;
+  vm.runInNewContext(apply(source,edition),{window,document,Intl});
+  const fixed=window.READER_BOOK.entries;
+  assert.equal(fixed[1].deferUntilContinuation,true);
+  assert.equal(window.nativeRow(fixed[2]).sourceJoined,true);
+  assert.equal(fixed[3].kind,'break');
+  assert.equal(fixed[5].id,'title');
+  assert.equal(fixed[5].continuesHeading,true);
+  assert.deepEqual(fixed.filter(row=>row.text).map(r=>r.text),rows.filter(r=>r.text).map(r=>r.text));
+  const groups=[{kind:'text',block:0},{kind:'image',figure:0,deferUntilContinuation:true},{kind:'text',block:1}];
+  const pages=[{kind:'text',start:10,end:18},{kind:'image',start:18,end:21}];
+  const blocks=[{units:[1,2,3,4]},{sourceJoined:true,units:[5,6,7,8]}];
+  const figures=[{id:'side',units:[9,10,11]}];
+  const mapped=window.testMap(pages,groups,blocks,figures,new Set(['side']));
+  assert.deepEqual(JSON.parse(JSON.stringify(mapped.map(p=>p.figureSourceRanges))),[[[10,14],[17,21]],[[14,17]]]);
+  const spans=mapped.flatMap(p=>p.figureSourceRanges.flatMap(([a,b])=>Array.from({length:b-a},(_,i)=>a+i)));
+  assert.deepEqual(spans.sort((a,b)=>a-b),Array.from({length:11},(_,i)=>10+i));
+  // A new scan, a paragraph end, nonconsecutive references or an explicit chapter are boundaries.
+  for (const change of [items=>items[0].text+='。',items=>items[2].sourceRef=[23,59],items=>items[1].scan=22]) {
+    const entries=structuredClone(rows);change(entries);
+    const local={READER_BOOK:{entries}};vm.runInNewContext(apply(source,edition),{window:local,document,Intl});
+    assert.notEqual(entries[1].deferUntilContinuation,true);
+  }
+  const separate=structuredClone(rows);separate[4].text='第一章';
+  const local={READER_BOOK:{entries:separate}};vm.runInNewContext(apply(source,edition),{window:local,document,Intl});
+  assert.equal(local.READER_BOOK.entries.filter(r=>r.kind==='break').length,2);
+});
+
+test('an authenticated table travels with its original crop while saved image and prose points remain addressable',()=>{
+  const {bindSourceTables,locateTablePages}=require('../reader/library/bookmaker-figures.js');
+  const row=(id,text,type='body')=>({kind:'text',scan:3,id,type,text});
+  const title=row('head','庭','heading'),one=row('leaf','青葉'),two=row('bloom','春の花'),prose=row('body','風が吹く。');
+  two.ruby=[{start:2,end:3,reading:'はな'}];
+  const crop={kind:'image',scan:3,id:'garden',caption:'',src:'garden.png'};
+  const group={figureId:crop.id,rowIds:[one.id,two.id]};
+  const entries=[title,one,two,prose,crop],book={entries:entries.slice()};
+  const tables=bindSourceTables(book,[group]), moved=book.entries[1];
+  assert.deepEqual(book.entries.map(r=>r.id),['head','garden','body']);
+  assert.deepEqual(moved.sourceTableRows,[one,two]);
+  assert.equal(moved.caption,'青葉春の花\n');
+  assert.deepEqual(moved.captionRuby,[{start:4,end:5,reading:'はな'}]);
+  const blocks=[title,prose].map(r=>({units:Array.from(r.text)}));
+  const flow=[{kind:'text',block:0},{kind:'image',figure:0},{kind:'text',block:1}];
+  const figures=[{id:crop.id,units:Array.from(moved.caption)}];
+  const pages=[{start:0,end:1},{start:1,end:4},{start:4,end:7},{start:7,end:12}];
+  locateTablePages(pages,flow,blocks,figures,tables);
+  assert.deepEqual(pages[2].figureSourceRanges,[[4,6],[11,12]]);
+  assert.deepEqual(pages[3].figureSourceRanges,[[6,11]]);
+  assert.equal(locateTablePages(null,flow,blocks,figures,tables,11),6);
+  assert.equal(locateTablePages(null,flow,blocks,figures,tables,6),7);
+  assert.equal(locateTablePages(null,flow,blocks,figures,tables,1),1);
+  const duplicate={entries:[...entries,one]};
+  assert.equal(bindSourceTables(duplicate,[group]).size,0);
+  assert.deepEqual(duplicate.entries,[...entries,one]);
+});
+
+test('native table opt-in translates an old bookmark before selecting a lazy group',()=>{
+  const group='const group = groups.find(g => g.end > point) || groups.at(-1);';
+  const marker='<meta name="bookmaker-native-tables" content="1">';
+  const hooks='const bookmakerNativeTablePages=lookup;const bookmakerNativeTables=new Map();';
+  const prepared=apply(marker+hooks+group,'');
+  assert.match(prepared,/bookmakerNativeTablePages\(null,flow,blocks,figures,bookmakerNativeTables,point\)/);
+  assert.equal(apply(prepared,''),prepared);
+  assert.equal(apply(hooks+group,''),hooks+group);
+  assert.equal(apply(marker+group,''),marker+group);
+});

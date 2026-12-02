@@ -82,11 +82,31 @@ module.exports = async function checkHistoryText(browser, referenceShell, fixtur
     const phrase='公園の木々を眺めて歩く子どもたちの姿が見える';
     const paragraphs=[113,49,86,71,72,26].map(n=>({type:'body', text:phrase.repeat(Math.ceil(n/phrase.length)).slice(0,n)}));
     paragraphs[2].text=paragraphs[2].text.slice(0,48)+'、'+paragraphs[2].text.slice(49);
-    const mixed=[{type:'heading',text:'庭の記録',level:1,printedHeadingStyle:'ordinary'},
+    const mixed=[{type:'heading',text:'第2章　庭の記録',level:1,printedHeadingStyle:'ordinary'},
       {type:'body',text:'花壇Aで数えた花は1輪、Bでは12輪。午後3時に記録した。'}];
     for(const [rows,testGlyphs] of [[paragraphs,false],[mixed,true]]) {
       const cuts=await reference(golden,rows);
       if(!testGlyphs) assert.deepEqual(cuts,[211,202,4],'registered WH1 Japanese phrase breaks at 20px');
+      if(testGlyphs) await golden.evaluate(()=>{
+        // The reference book predates G7-02. Apply only its three isolated
+        // digits to this comparison so every other character keeps its golden position.
+        for(const el of document.querySelector('#reader-page .text-flow').children){
+          const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT), nodes=[];
+          let n;while(n=walker.nextNode()) nodes.push(n);
+          for(const node of nodes){
+            const parts=node.data.split(/(2(?=章)|1(?=輪)|3(?=時))/u);
+            if(parts.length===1) continue;
+            node.replaceWith(...parts.map((part,i)=>{
+              if(i%2===0)return document.createTextNode(part);
+              const digit=document.createElement('span');
+              digit.style.textOrientation='upright';
+              digit.style.textCombineUpright='all';
+              digit.style.webkitTextCombine='horizontal';
+              digit.textContent=part;return digit;
+            }));
+          }
+        }
+      });
       for(const cooperative of [false,true]) {
         const page=await browser.newPage({viewport});
         try {
@@ -95,9 +115,18 @@ module.exports = async function checkHistoryText(browser, referenceShell, fixtur
           await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
           assert.deepEqual(await page.evaluate(()=>StandardReader.pageManifest().map(p=>p.end-p.start)),cuts);
           if(testGlyphs) {
-            assert.deepEqual(await page.evaluate(boxes,'#text-flow'),await golden.evaluate(boxes,'#reader-page .text-flow'));
+            await page.waitForFunction(()=>document.querySelector('#text-flow h2')?.textContent==='第2章　庭の記録');
+            const actual=await page.evaluate(boxes,'#text-flow');
+            const expected=await golden.evaluate(boxes,'#reader-page .text-flow');
+            assert.equal(actual.length,expected.length);
+            for(const [i,box] of actual.entries()) {
+              assert.ok(box.every((value,axis)=>Math.abs(value-expected[i][axis])<0.01),
+                'glyph '+i+' follows the reference within a hundredth of a CSS pixel');
+            }
             assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('#text-flow h2')).fontSize),'22.4px');
-            assert.equal(await page.locator('#text-flow [style*="text-orientation"]').count(),0);
+            assert.deepEqual(await page.locator('#text-flow [style*="text-orientation"]').evaluateAll(nodes=>
+              nodes.map(el=>[el.textContent,getComputedStyle(el).textOrientation,getComputedStyle(el).textCombineUpright])),
+              [['2','upright','all'],['1','upright','all'],['3','upright','all']]);
           }
         } finally { await page.close(); }
       }

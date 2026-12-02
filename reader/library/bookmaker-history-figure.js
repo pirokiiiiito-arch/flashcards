@@ -10,7 +10,9 @@
         ![lookup, rebuild, valueEnd].every(hook => source.split(hook).length === 2)) return source;
     // Keep published offsets in the original row sequence. Only figure pages
     // with reordered rows expose these intervals. Display-only gaps consume none.
-    const helpers = `let figureReflowPoint=null;
+    const readPoint = source.startsWith('/* Poetry variant of the v2 vertical reader') &&
+      !source.includes('function readPoint(') ? 'function readPoint(){return Math.max(0,Number((readStored()||initialPosition)?.point)||0)}\n' : '';
+    const helpers = readPoint + `let figureReflowPoint=null;
 function figureOwnsPoint(page,point){
  return Number.isFinite(point) && page.figureSourceRanges?.some(([a,b])=>a<=point && point<b);
 }
@@ -83,8 +85,11 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
   }
 
   function apply(markup) {
-    const engine = markup.lastIndexOf('/* WH1-based standard reader v2');
-    if (engine < 0 || !markup.includes('window.BookLayout = (() => {')) return markup;
+    const history='/* WH1-based standard reader v2';
+    const kinds=[history,'/* Novel-only engine fork of WH1 standard reader v2','/* Poetry variant of the v2 vertical reader'];
+    const engine=Math.max(...kinds.map(header=>markup.lastIndexOf(header)));
+    if (engine<0 || !markup.includes('window.BookLayout = (() => {')) return markup;
+    if (!markup.startsWith(history,engine) && !markup.includes('<meta name="bookmaker-figure-layout" content="1">')) return markup;
     const source = markup.slice(engine);
     const start = source.indexOf('function paginateOneFigure(i,start){');
     const end = source.indexOf('function paginateAll(',start);
@@ -98,7 +103,15 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
     // Earlier editions stored this installer inside the book. Replace only its exact call
     // in the saved history engine; all book data, page hooks and navigation remain native.
     const embedded='const historyFigureCard=window.BookmakerHistoryFigure.install(\n '+installArgs+'\n'+paginate+'\n';
-    const sourceWithHooks=body=>markup.slice(0,engine)+applyPrintedWrapUpdates(applyFigureSourcePositions(body));
+    const sourceWithHooks=body=>{
+      const original="if(p.kind==='image')return figures[p.figure]?.ownedURL||figures[p.figure]?.source||";
+      if (!body.includes('historyFigureCard.tableOriginal('))
+        body=body.replace(original,original+'historyFigureCard.tableOriginal(figures[p.figure])||');
+      const size="measureSheet.style.width=r.width+'px';measureSheet.style.height=r.height+'px';";
+      if (!body.includes('historyFigureCard.syncMeasure();'))
+        body=body.replace(size,size+'\n historyFigureCard.syncMeasure();');
+      return markup.slice(0,engine)+applyPrintedWrapUpdates(applyFigureSourcePositions(body));
+    };
     if (source.includes(embedded) && source.includes(' historyFigureCard.show(p);')) {
       const factoryStart=markup.lastIndexOf('function createHistoryFigureCard() {',engine);
       if (factoryStart<0) return markup;
@@ -188,6 +201,52 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
 .figure-bundle.bookmaker-original-only>:not(.figure-bundle-art){display:none!important}
 .figure-bundle.bookmaker-original-only>.figure-bundle-art{height:100%!important;flex-basis:100%!important}
 
+`;
+
+  // These control dimensions reserve WH1's figure viewport on every template.
+  // The selector releases the native novel and verse chrome on every text page.
+  const figureBody='body:has(#figure-stage:not([hidden]) > .figure-bundle)';
+  const figureChrome=`
+${figureBody}{height:100svh}
+${figureBody} .shelf-strip{padding-inline:12px;gap:10px;min-height:calc(44px + env(safe-area-inset-top));padding-top:calc(3px + env(safe-area-inset-top));padding-bottom:3px}
+${figureBody} .shelf-link{padding:6px 12px;font:600 14px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+${figureBody} .toolbar{padding:5px 11px}
+${figureBody} .book-title{font-size:15px;font-weight:700;line-height:normal;letter-spacing:.02em;margin:0 0 4px}
+${figureBody} .controls{display:flex;align-items:center;justify-content:space-between;gap:4px}
+${figureBody} .control-left{display:contents}
+${figureBody} .tool-btn{min-height:36px;padding:5px 6px;font-size:12px;font-weight:400}
+${figureBody} .font-control{margin:0;padding:0;gap:0}
+${figureBody} .font-control button{min-height:34px;padding:3px 6px;font-size:16px;font-weight:600}
+${figureBody} #current-size{min-width:34px;font-size:11px}
+${figureBody} .reader-footer{padding:2px 12px calc(4px + env(safe-area-inset-bottom))}
+${figureBody} .progress-line{max-width:520px}
+${figureBody} .footer-inner{max-width:520px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+${figureBody} .page-nav{flex:none;min-width:72px;min-height:40px;padding:6px 9px;font-size:14px;font-weight:400}
+${figureBody} .page-location{min-width:min(88px,100%);font-size:12px}
+${figureBody} #page-major{font-size:13px;font-weight:650}
+${figureBody} #page-minor{font-size:10px}
+@media(max-width:350px){
+ ${figureBody} .tool-btn{padding:5px 4px;font-size:11px}
+ ${figureBody} .font-control button{padding:3px 5px}
+ ${figureBody} #current-size{min-width:30px}
+}
+@media(min-width:521px){
+ ${figureBody} .toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-inline:max(11px,calc((100% - 520px) / 2))}
+ ${figureBody} .book-title{min-width:0;margin:0;font-size:16px}
+ ${figureBody} .controls{flex-shrink:0;min-height:45px;gap:7px}
+ ${figureBody} .tool-btn{min-height:42px;padding:7px 10px;font-size:13px}
+ ${figureBody} #first{min-height:40px;padding:6px 8px;font-size:12px}
+ ${figureBody} .font-control{padding:2px;gap:2px}
+ ${figureBody} .font-control button{min-height:39px;padding:5px 10px;font-size:17px}
+ ${figureBody} #current-size{min-width:40px;font-size:12px}
+}
+@media(min-width:700px){${figureBody} .reader-main{padding:10px 0}}
+@media(max-height:664px){
+ ${figureBody} .toolbar{padding-top:2px;padding-bottom:2px}
+ ${figureBody} .reader-footer{padding-bottom:calc(2px + env(safe-area-inset-bottom))}
+}
+#measure-sheet.bookmaker-separate-measures:has(#measure-figure:not([hidden])){width:var(--bookmaker-figure-width)!important;height:var(--bookmaker-figure-height)!important}
+#measure-sheet.bookmaker-separate-measures:has(#measure-text:not([hidden])){width:var(--bookmaker-text-width)!important;height:var(--bookmaker-text-height)!important}
 `;
 
   // Recover unnumbered wraps only where source pixels and the entire printed grid agree.
@@ -291,12 +350,134 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
     return fits.length && new Set(fits).size===1?JSON.parse(fits[0]):null;
   }
 
-  function install(book, figures, split, normalize, write) {
+  function imageEntries(book) {
+    return book.kind==='image' ? book.figures||[] : (book.entries||[]).filter(row=>row.kind==='image');
+  }
+
+  // A recorded table preserves its source cells as physical rows. Its caption
+  // carries the exact same graphemes; a legacy crop may add one terminal point.
+  function sourceTable(f,entry,split) {
+    if (entry.figureKind!=='表' || !Array.isArray(entry.sourceTableRows) || !entry.sourceTableRows.length) return;
+    const rows=[];
+    let at=0;
+    for (const row of entry.sourceTableRows) {
+      if (row?.kind!=='text' || row.scan!==f.scan || typeof row.text!=='string' || !row.text.length) return;
+      const end=at+split(row.text).length;
+      if (f.units.slice(at,end).join('')!==row.text) return;
+      rows.push({start:at,end,until:end});
+      at=end;
+    }
+    if (at===f.units.length || (at+1===f.units.length && ['', '\n'].includes(f.units[at]))) return rows;
+  }
+
+  // Canonical CLI books use the same figure card without BookMaker's annotated
+  // body layout. Keep caption/ruby offsets local to the figure, in graphemes.
+  function installCanonical(book,figures,split,normalize,write,sourceRubyFor) {
+    const source=imageEntries(book),byFigure=new WeakMap();
+    for (const [i,f] of figures.entries()) {
+      const entry=source[i]||{},lines=[],rubies=[];
+      const heading=entry.sourceHeadingRows||[],body=entry.sourceLayoutRows||[],attached=entry.captionRows||[];
+      const structured=Array.isArray(entry.sourceLayoutRows);
+      const original=f.caption,units=[];
+      if (!structured && !attached.length) {
+        let rubies=entry.captionRuby?.length
+          ? sourceRubyFor({text:original,scan:f.scan,ruby:entry.captionRuby})||[] : [];
+        const table=!rubies.length && sourceTable(f,entry,split);
+        if (table) rubies=table.flatMap((span,n)=>{
+          const row=entry.sourceTableRows[n];
+          return (sourceRubyFor({...row,ruby:row.printedRuby??row.ruby})||[])
+            .map(r=>({...r,start:span.start+r.start,end:span.start+r.end}));
+        });
+        byFigure.set(f,{rubies});
+        continue;
+      }
+      function append(row,join) {
+        if (row.kind==='break' || !row.text) return;
+        const start=units.length;
+        for (const ch of split(row.text)) units.push(ch);
+        const local=sourceRubyFor({...row,scan:row.scan??f.scan,ruby:row.printedRuby??row.ruby})||[];
+        const ruby=local.map(span=>({...span,start:start+span.start,end:start+span.end}));
+        lines.push({start,end:units.length,heading:row.type==='heading',join,ruby});
+        rubies.push(...ruby);
+      }
+      if (structured) {
+        for(const row of [...heading,...body]) append(row,!!row.joinPrevious);
+      }
+      const captionStart=units.length;
+      const joinedCaption=original && original===attached.map(row=>row.text||'').join('');
+      for (const [n,row] of attached.entries()) {
+        if (n && !row.joinPrevious && !joinedCaption) units.push('\n');
+        append(row,n>0 && !!row.joinPrevious);
+      }
+      if (!attached.length && original) append({text:original,ruby:entry.captionRuby},false);
+      if (attached.length && entry.captionRuby?.length && original===units.slice(captionStart).join('')) {
+        for (const r of sourceRubyFor({text:original,scan:f.scan,ruby:entry.captionRuby})||[]) {
+          const start=captionStart+r.start,end=captionStart+r.end;
+          if (!rubies.some(q=>q.start===start && q.end===end && q.side===r.side)) rubies.push({...r,start,end});
+        }
+      }
+      // Attached rows with conflicting text cannot overrule an existing caption.
+      if (!structured && attached.length && original && original!==units.join('')) {
+        units.length=lines.length=rubies.length=0;
+        append({text:original,ruby:entry.captionRuby},false);
+      }
+      if (structured || (attached.length && lines.length)) {
+        if (!original) units.push('');
+        f.units=units;f.caption=units.join('');
+        f.readablePlate={lines,rubies};
+      }
+      byFigure.set(f,{lines:f.readablePlate?.lines,rubies});
+    }
+    const layout={
+      canonical:true,
+      safeCaptionEnd(f,start,count) {
+        const {rubies,lines}=byFigure.get(f);
+        const crossing=rubies.find(r=>r.start<start+count && start+count<r.end);
+        const safe=crossing ? Math.max(0,crossing.start-start) : count;
+        const last=lines?.find(row=>start<row.start && row.start<start+safe && start+safe<row.end);
+        return last && lines.some(row=>row.end>start && row.start<last.start) ? last.start-start : safe;
+      },
+      caption(el,f,start,text,writer) {
+        const {lines,rubies}=byFigure.get(f);
+        const chars=split(text),end=start+chars.length;
+        el.replaceChildren();
+        function paint(target,lo,hi) {
+          const value=chars.slice(lo-start,hi-start).join('');
+          const ruby=rubies.filter(r=>r.start>=lo && r.end<=hi)
+            .map(r=>({...r,start:r.start-lo,end:r.end-lo}));
+          if (ruby.length) writer(target,value,{displayText:value,ruby});
+          else target.textContent=value;
+        }
+        if (!lines) { paint(el,start,end); return; }
+        let printed=false;
+        for(const line of lines) {
+          if(line.start>=end)break;
+          const lo=Math.max(line.start,start),hi=Math.min(line.end,end);
+          if(lo>=hi)continue;
+          if(printed && !line.join)el.append(document.createElement('br'));
+          const span=document.createElement(line.heading?'strong':'span');
+          paint(span,lo,hi);el.append(span);printed=true;
+        }
+      }
+    };
+    return {...install(book,figures,split,normalize,write,layout),
+      pointForPage(page,held){
+        const spans=page?.figureSourceRanges;
+        if(!spans)return page?.start||0;
+        return Number.isSafeInteger(held) && spans.some(([a,b])=>a<=held && held<b)?held:spans[0][0];
+      },
+      pageForPoint(pages,point){
+        return Number.isSafeInteger(point) ? pages.findIndex(page=>page.figureSourceRanges?.some(([a,b])=>a<=point && point<b)) : -1;
+      }};
+  }
+
+  function install(book, figures, split, normalize, write, layout=window.BookLayout) {
     const style=document.createElement('style');
     style.id='bookmaker-history-figure';
-    style.textContent=css;
+    const separateChrome=figures.length>0 && !document.getElementById('bookmaker-history-body');
+    style.textContent=separateChrome?css+figureChrome:css;
     document.head.append(style);
-    const entries = new Map(book.entries.filter(r=>r.kind==='image').map(r=>[r.id,r]));
+    const entries = new Map(imageEntries(book).map((row,i)=>[String(row.id||'figure-'+(i+1)),row]));
     function node(tag, cls) {
       const el=document.createElement(tag);
       el.className=cls;
@@ -328,9 +509,25 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       explanation.append(line,box,empty);
       card.append(head,art,label,explanation);
       stage.replaceChildren(card);
-      return {stage,card,head,kicker,title,label,line,capLabel,sequence,box,content,empty,explanation};
+      return {stage,card,head,art,kicker,title,label,line,capLabel,sequence,box,content,empty,explanation};
     }
     const screen=build('figure-stage','figure-caption'), measure=build('measure-figure','measure-caption');
+    function syncMeasure() {
+      if (!separateChrome) return;
+      const text=document.getElementById('text-flow'),sheet=document.getElementById('sheet');
+      const copy=document.getElementById('measure-sheet'),hideText=text.hidden,hideFigure=screen.stage.hidden;
+      try {
+        // Capture both native layouts before pagination. The original visibility
+        // is restored in this synchronous turn, before the browser paints.
+        for (const kind of ['text','figure']) {
+          text.hidden=kind==='figure';screen.stage.hidden=kind==='text';
+          const box=sheet.getBoundingClientRect();
+          copy.style.setProperty('--bookmaker-'+kind+'-width',box.width+'px');
+          copy.style.setProperty('--bookmaker-'+kind+'-height',box.height+'px');
+        }
+        copy.classList.add('bookmaker-separate-measures');
+      } finally { text.hidden=hideText;screen.stage.hidden=hideFigure; }
+    }
     const main=document.getElementById('reader-main');
     const active=()=>!screen.stage.hidden && !screen.card.classList.contains('bookmaker-original-only') &&
       !document.body.classList.contains('zoomed') && !(window.visualViewport?.scale>1.04) &&
@@ -402,7 +599,7 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
           record(at,end,row.type==='heading',row.joinPrevious,row);
           at=end;
         }
-      } else if (entry.numberedLegend) {
+      } else if (entry.numberedLegend || (layout.canonical && f.caption.includes('\n'))) {
         let at=0;
         for (const text of f.caption.split('\n')) {
           const end=at+split(text).length;
@@ -414,23 +611,51 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
     }
     function numberedCaptionRows(f,entry,lines) {
       const numbered=[];
+      let otherCode=false;
       for (const row of lines) {
         if (row.heading) continue;
         const text=f.units.slice(row.start,row.end).join('');
-        const prefix=/^[ \t\u00a0\u202f　]*([0-9０-９]+)([.)）、．：:,，]?)([ \t\u00a0\u202f　]*)/u.exec(text);
-        if (!prefix) continue;
+        const prefix=/^[ \t\u00a0\u202f　]*([0-9０-９]+|[OＯ][1-9１-９](?![0-9０-９]))([.)）、．：:,，]?)([ \t\u00a0\u202f　]*)/u.exec(text);
+        if (!prefix) {
+          if (/^\s*[\p{Script=Latin}]+[-_]?\p{Nd}/u.test(text)) otherCode=true;
+          continue;
+        }
         const name=text.slice(prefix[0].length);
         if (!name || /^[\s0-9０-９,.，．]/u.test(name)) continue;
+        const possibleZero=/^[OＯ]/u.test(prefix[1]);
+        if (possibleZero && !prefix[2] && !prefix[3] && !/^\p{L}/u.test(name)) { otherCode=true; continue; }
         if (!entry.numberedLegend && !prefix[2] && (
           prefix[1].length>=4 && name.startsWith('年') ||
           /^(?:年|月|日|世紀|時|分|秒|人|匹|枚|個|本|歳|回|点|cm|mm|km|kg|％|%)(?:$|[はがのをにでへと、。0-9０-９])/u.test(name))) continue;
         const labelStart=row.start+split(prefix[0]).length;
         const addSpace=!prefix[2] && !prefix[3] && /^\p{L}/u.test(name);
         const word=/^\p{Script=Latin}[\p{Script=Latin}\p{M}\p{Nd}_]*/u.exec(name);
-        numbered.push({start:row.start,end:row.end,labelStart,addSpace,firstWordLength:word?.[0].length||0,
-          number:Number(prefix[1].normalize('NFKC'))});
+        const marker=prefix[1].normalize('NFKC');
+        const item={start:row.start,end:row.end,labelStart,addSpace,firstWordLength:word?.[0].length||0,
+          number:Number(possibleZero?marker.slice(1):marker),padded:/^0[1-9]$/.test(marker)};
+        if (possibleZero) {
+          item.zeroAt=row.start+prefix[0].indexOf(prefix[1]);
+          item.zero=/[１-９]/u.test(prefix[1])?'０':'0';
+        }
+        numbered.push(item);
       }
-      return numbered;
+      if (!numbered.some(row=>row.zeroAt!==undefined)) return numbered;
+      // A literal letter remains a letter unless multiple printed 0-prefixed
+      // markers and two genuine neighbours establish its unique numeral slot.
+      const numeric=numbered.filter(row=>row.zeroAt===undefined);
+      const single=numbered.filter(row=>row.number>=1 && row.number<=9);
+      if (otherCode || numeric.filter(row=>row.padded).length<3 ||
+          numeric.some(row=>row.number<10 && !row.padded) ||
+          new Set(single.map(row=>row.number)).size!==single.length) return numeric;
+      const order=interleavedColumns(numbered)?numbered.slice().sort((a,b)=>a.number-b.number):numbered;
+      const confirmed=new Set();
+      for (const [i,row] of order.entries()) {
+        if (row.zeroAt===undefined) continue;
+        const neighbours=i===0 ? [1,2] : i===order.length-1 ? [-2,-1] : [-1,1];
+        if (i===0 && row.number!==1) continue;
+        if (neighbours.every(d=>order[i+d]?.number===row.number+d && order[i+d].zeroAt===undefined)) confirmed.add(row);
+      }
+      return numbered.filter(row=>row.zeroAt===undefined || confirmed.has(row));
     }
 
     // A row-wise OCR export of parallel numbered columns starts with the
@@ -532,6 +757,12 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       const type=entry.figureKind||'図版';
       const header=titles.length ? titles.join(' ') : normalize(f.title);
       const label=normalize(titles.length ? f.title : f.alt||f.title);
+      const tableRows=sourceTable(f,entry,split);
+      if (tableRows) {
+        const data={tableRows,type,header,label,offset:0,end:tableRows.at(-1).end,numbered:[],plain:false};
+        info.set(f,data);
+        return data;
+      }
       const last=f.units.length;
       // A grouped captionless image keeps one source point after the last row.
       let end=last;
@@ -574,10 +805,12 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       view.card.classList.toggle('bookmaker-original-only',data.plain);
       view.card.classList.toggle('bookmaker-numbered-legend',data.numbered.length>0);
       view.card.classList.toggle('figure-bundle-no-desc',data.offset>=data.end);
-      view.kicker.textContent=data.type+' ＋ 説明｜原本'+f.scan+'枚目';
+      const textTable=!!data.tableRows && !(f.ownedURL||f.source);
+      view.art.hidden=view.label.hidden=textTable;
+      view.kicker.textContent=data.type+(data.tableRows?'｜原本':' ＋ 説明｜原本')+f.scan+'枚目';
       view.title.textContent=data.header;
       view.label.textContent=data.label;
-      view.capLabel.textContent=unassigned?'番号未確認の行':data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
+      view.capLabel.textContent=data.tableRows?'表の内容':unassigned?'番号未確認の行':data.type==='年表'?'年表の文字':data.type==='地図'?'図題・凡例':'この図の説明';
       view.sequence.textContent=page+' / '+total;
       view.line.hidden=view.box.hidden=data.offset>=data.end;
       view.empty.hidden=data.offset<data.end;
@@ -600,7 +833,7 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       return at===end ? runs : [];
     }
     function paintCaption(el,f,from,text) {
-      window.BookLayout.caption(el,f,from,text,write);
+      layout.caption(el,f,from,text,write);
       const data=metadata(f);
       if (!data.offsets || !text) return;
       const start=data.offsets[from],end=start+text.replace(/[\r\n]/g,'').length;
@@ -645,7 +878,7 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       if (box.clientHeight<25 || !contained(bounds,measure.content.getBoundingClientRect(),3) ||
           box.scrollWidth>box.clientWidth+1 || box.scrollHeight>box.clientHeight+1) return false;
       const cardBounds=measure.card.getBoundingClientRect();
-      for (const el of measure.card.children) if (!contained(cardBounds,el.getBoundingClientRect(),1)) return false;
+      for (const el of measure.card.children) if (!el.hidden && !contained(cardBounds,el.getBoundingClientRect(),1)) return false;
       const range=document.createRange();
       range.selectNodeContents(measure.content);
       for (const rect of range.getClientRects()) if (!contained(bounds,rect,2)) return false;
@@ -708,7 +941,7 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
     // Only the reading view changes. Each displayed slice still paints from
     // its native source coordinates (including ruby) and has an original
     // bookmark range, even on pages containing discontiguous source rows.
-    function paginateOrdered(i,start,f,data,units) {
+    function paginateRows(i,start,f,data,units) {
       const pages=[];
       let point=start,compact=false;
       function group(rows,unassigned) {
@@ -772,7 +1005,7 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
             const last=slice(from+cut).at(-1);
             if (last) {
               const count=last.to-last.from;
-              cut-=count-window.BookLayout.safeCaptionEnd(f,last.from,count);
+              cut-=count-layout.safeCaptionEnd(f,last.from,count);
             }
             if (!cut || (!from && cut<=marker)) {
               if (compact) throw Error('図版の説明文を表示する領域が不足しています');
@@ -787,8 +1020,8 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
         }
         finish();
       }
-      group(data.order.numberedRows,false);
-      group(data.order.unassigned,true);
+      group(data.tableRows||data.order.numberedRows,false);
+      if (data.order) group(data.order.unassigned,true);
       for (const p of pages) p.captionCount=pages.length;
       return pages;
     }
@@ -798,13 +1031,16 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       if (data.plain || data.end<=data.offset) {
         return [{kind:'image',figure:i,caption:'',start,end:start+points,subpage:1,captionCount:1,scan:f.scan}];
       }
-      const units=f.readablePlate ? f.units : split(normalize(f.caption));
+      if (data.tableRows) return paginateRows(i,start,f,data,f.units);
+      const corrected=data.numbered.filter(row=>row.zeroAt!==undefined);
+      const units=f.readablePlate ? (corrected.length ? f.units.slice() : f.units) : split(normalize(f.caption));
       // Numbered markers keep their printed separators, even when ordinary
       // Japanese prose punctuation elsewhere in the caption is normalized.
       if (!f.readablePlate) for (const row of data.numbered) {
         for (let at=row.start;at<row.labelStart;at++) units[at]=f.units[at];
       }
-      if (data.order) return paginateOrdered(i,start,f,data,units);
+      for (const row of corrected) units[row.zeroAt]=row.zero;
+      if (data.order) return paginateRows(i,start,f,data,units);
       const pages=[];
       let from=data.offset, compact=false;
       labels(measure,f,data,compact,1,9);
@@ -828,15 +1064,15 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
           n=0;
           let offset=0;
           while (n<lo && offset+rest[n].length<=cut) offset+=rest[n++].length;
-          n=window.BookLayout.safeCaptionEnd(f,from,numberedCut(f,data.numbered,from,lo,n||1));
+          n=layout.safeCaptionEnd(f,from,numberedCut(f,data.numbered,from,lo,n||1));
           if (!n) throw Error('図版の説明文を表示する領域が不足しています');
-          while (n>1 && !fits(f,from,rest.slice(0,n).join(''))) n=window.BookLayout.safeCaptionEnd(f,from,n-1);
+          while (n>1 && !fits(f,from,rest.slice(0,n).join(''))) n=layout.safeCaptionEnd(f,from,n-1);
           // A ruby boundary or the final live fit can shorten the chosen
           // cut. Never leave only a list marker behind as a result.
           const bare=data.numbered.find(row=>row.start>=from && row.start<from+n && from+n<=row.labelStart);
           if (bare) {
             if (f.units.slice(from,bare.start).some(ch=>ch.trim()))
-              n=window.BookLayout.safeCaptionEnd(f,from,bare.start-from);
+              n=layout.safeCaptionEnd(f,from,bare.start-from);
             else if (!compact) {
               compact=true;
               measure.card.classList.add('wh1-compact');
@@ -904,7 +1140,10 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
       for (const el of [screen.content,screen.card,screen.stage,screen.stage.parentElement,
         document.getElementById('sheet'),document.getElementById('reader-main')]) if (el.scrollLeft) el.scrollLeft=0;
     }
-    return {paginate,show};
+    function tableOriginal(f) {
+      if (f && metadata(f).tableRows) return book.originals?.find(row=>row.scan===f.scan)?.src;
+    }
+    return {paginate,show,syncMeasure,tableOriginal};
   }
-  return {install};
+  return {install,installCanonical};
 });

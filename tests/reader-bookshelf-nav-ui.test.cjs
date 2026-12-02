@@ -254,14 +254,10 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  const current='private-bookshelf-shell-v57-whole-book-ocr-20261201';
+  const current='private-bookshelf-shell-v58-whole-book-ocr-20261201';
   assert.ok(activeWorker.includes(current));
-  // The previous shell uses the same host, but its figure scripts must match its release.
-  for(const version of [56,55,54,53,52]){
-   fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
-   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED reader\/library\/bookmaker-/);
-  }
-  for(const version of [51,50,49,47]){
+  // Each historical shell requires its own approved reading host.
+  for(const version of [57,56,55,54,53,52,51,50,49,47]){
    fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
    assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
   }
