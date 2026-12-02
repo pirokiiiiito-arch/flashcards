@@ -35,10 +35,10 @@ test('card rules remain synchronized with the published WH1 audited figure geome
   for(const rule of rules) assert.ok(source.includes(rule.replace('max-height:560px','max-height:604px')),rule);
 });
 
-function harness(capacity=20) {
+function harness(capacity=20,bitmap) {
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
 
-  const ids=new Map();
+  const ids=new Map(),styledWords=[];
   function element() {
     const classes=new Set();
     return {children:[],dataset:{},style:{},hidden:false,parentElement:{scrollLeft:0},
@@ -64,13 +64,26 @@ function harness(capacity=20) {
       },clientWidth:96,scrollWidth:96,clientHeight:66,scrollHeight:66
     };
   }
-  const document={head:element(),body:element(),createElement:element,
+  const canvas={getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({data:bitmap?.rgba})})};
+  const document={head:element(),body:element(),baseURI:'https://example.test/',createElement:tag=>tag==='canvas'?canvas:element(),
     createTreeWalker(el){let next=el.textNode;return {nextNode(){const value=next;next=null;return value;}};},
-    createRange:()=>({selectNodeContents(){},getClientRects:()=>[]}),
+    createRange:()=>({selectNodeContents(){},getClientRects:()=>[],setStart(n,i){this.node=n;this.first=i;},
+      setEnd(n,i){this.last=i;},surroundContents(span){styledWords.push([span.className,this.node.data.slice(this.first,this.last)]);}}),
     getElementById(id){if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
   const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
-  vm.runInNewContext(source,{window,document,Intl});
-  return {document,split,install:window.BookmakerHistoryFigure.install};
+  const context={window,document,Intl};
+  if(bitmap){
+    context.Image=class {
+      constructor(){this.naturalWidth=bitmap.width;this.naturalHeight=bitmap.height;}
+      async decode(){bitmap.loads++;}
+    };
+    context.CustomEvent=class {constructor(type,{detail}){this.type=type;this.detail=detail;}};
+    context.URL=URL;
+    context.location=new URL(document.baseURI);
+    window.dispatchEvent=e=>bitmap.updates.push(e.detail);
+  }
+  vm.runInNewContext(source,context);
+  return {document,split,styledWords,install:window.BookmakerHistoryFigure.install};
 }
 
 test('promoted title points, Unicode graphemes and the terminal image point remain addressable',()=>{
@@ -171,10 +184,11 @@ test('unmarked prose with consecutive quantities, dates or decimals keeps ordina
 });
 
 for (const route of ['concatenated','attached','readable','numberedLegend']) {
-  test('uses one ideographic space in the measured and visible numbered caption: '+route,()=>{
+  test('adds one ideographic space only to an immediately adjacent letter in measured and visible numbered captions: '+route,()=>{
     const {document,split,install}=harness(18);
-    const texts=['18朝顔','19 春の木','20　青い葉','21 　色の花','22.\t庭の花','２３）\u00a0\u202f白い花'];
-    const normalized=['18　朝顔','19　春の木','20　青い葉','21　色の花','22.　庭の花','２３）　白い花'];
+    const texts=['18朝顔','19 春の木','20　青い葉','21 　色の花','22.\t庭の花','２３）\u00a0\u202f白い花',
+      '24:説明','25：説明','26:  桃','27.蘭','28,菊','29・柳','30★図','31Aster','32Érable','３３𠮷野','34（椿）'];
+    const normalized=['18　朝顔',...texts.slice(1,13),'31　Aster','32　Érable','３３　𠮷野','34（椿）'];
     const separator=route==='attached'||route==='numberedLegend'?'\n':'';
     const caption=texts.join(separator);
     const entry={kind:'image',id:'garden'};
@@ -187,7 +201,8 @@ for (const route of ['concatenated','attached','readable','numberedLegend']) {
         const end=start+split(text).length, line={start,end}; start=end;return line;
       })};
     }
-    const card=install({entries:[entry]},[f],split,x=>x,()=>{});
+    const normalize=s=>s.replaceAll('.', '。').replaceAll(',', '、');
+    const card=install({entries:[entry]},[f],split,normalize,()=>{});
     const pages=card.paginate(0,83);
     assert.ok(pages.length>1);
     assert.equal(pages.map(p=>p.caption).join(''),caption);
@@ -245,7 +260,7 @@ for (const route of ['concatenated','attached','readable','numberedLegend']) {
     }
     assert.ok(seen.every(count=>count===1));
     assert.equal(f.caption,raw);
-    assert.deepEqual(displayed,['01　白梅','02　朝顔','03　菫','04　藤','05　桜','06　睡蓮','07　山茶花','08　椿','欄外の行']);
+    assert.deepEqual(displayed,['01 白梅','02　朝顔','03  菫','04　藤','05 桜','06　睡蓮','07 山茶花','08 椿','欄外の行']);
   });
 }
 
@@ -308,4 +323,75 @@ test('updates an older inline factory and installs bookmark handling on embedded
     assert.match(suffix,/function rebuildReaderPages\(/);
     assert.equal(api.apply(changed),changed);
   }
+});
+
+
+function wrappedGarden() {
+  const left=['01紅梅','02並木','の続き','03紫陽花'],right=['04椿','05竹林','06菖蒲'];
+  const rows=[],width=350,height=230,rgba=new Uint8ClampedArray(width*height*4).fill(255);
+  for(let y=0;y<left.length;y++) for(const [column,text] of [left[y],right[y]].entries()){
+    if(!text)continue;
+    const id='garden-'+column+'-'+y;
+    rows.push({id,type:'body',scan:5,text});
+    const x=20+column*160+(text==='の続き'?18:0),top=110+y*15;
+    for(let j=0;j<[...text].length;j++) for(let dy=0;dy<8;dy++) for(let dx=0;dx<6;dx++){
+      const at=4*((top+dy)*width+x+j*8+dx);
+      rgba[at]=rgba[at+1]=rgba[at+2]=0;
+    }
+  }
+  return {rows,bitmap:{width,height,rgba,loads:0,updates:[]}};
+}
+
+for (const route of ['explicit','printed','ambiguous','duplicate','wrong scan','blank pixels']) {
+  test('uses matching original row ranges for a wrapped numbered item: '+route,async()=>{
+    const {rows,bitmap}=wrappedGarden();
+    const {document,split,install}=harness(15,bitmap);
+    const entry={kind:'image',id:'garden',captionRows:rows};
+    if(route==='explicit' || route==='duplicate' || route==='wrong scan'){
+      entry.sourceLegendContinuations=[{rowId:'garden-0-2',parentId:'garden-0-1'}];
+      if(route==='duplicate')rows[0].id=rows[2].id;
+      if(route==='wrong scan')rows[4].scan=6;
+    }
+    if(route==='ambiguous')entry.sourceLegendContinuations=[];
+    if(route==='blank pixels')bitmap.rgba.fill(255);
+    const caption=rows.map(r=>r.text).join('');
+    const f={id:entry.id,scan:5,title:'庭園',caption,units:split(caption)};
+    const card=install({entries:[entry],originals:[{scan:5,src:'data:image/png;base64,test'}]},[f],split,x=>x,()=>{});
+    const start=100,initial=card.paginate(0,start);
+    card.show(initial[0]);
+    await new Promise(resolve=>setImmediate(resolve));
+    const pages=card.paginate(0,start);
+    const linked=route==='explicit' || route==='printed';
+    assert.equal(bitmap.loads,route==='printed' || route==='blank pixels'?1:0);
+    assert.deepEqual(bitmap.updates,route==='printed'?[0]:[]);
+    assert.equal(pages.at(-1).end,start+f.units.length);
+    const counts=new Array(f.units.length).fill(0);
+    for(const p of pages){
+      for(const [a,b] of p.figureSourceRanges)for(let at=a;at<b;at++)counts[at-start]++;
+    }
+    assert.ok(counts.every(n=>n===1));
+    assert.equal(pages.some(p=>p.unassigned),!linked);
+    if(linked){
+      const page=pages.find(p=>p.figurePieces.some(part=>part.text==='の続き'));
+      const pieces=page.figurePieces;
+      const i=pieces.findIndex(part=>part.text==='の続き');
+      assert.equal(pieces[i-1].text,'02並木');
+      assert.equal(pieces[i].join,true);
+      assert.ok(pieces[i-1].until<pieces[i].from);
+      card.show(page);
+      assert.match(document.getElementById('figure-caption').textContent,/02　並木の続き/u);
+    }
+    assert.equal(f.caption,caption);
+  });
+}
+
+
+test('scopes a Latin wrap exception to the first word beside a list number',()=>{
+  const {install,split,styledWords}=harness(100);
+  const caption='01AsteraceaeAsteraceae garden flowers in spring\n02　Aster behind the rose hedge';
+  const f={id:'plants',scan:3,title:'図',caption,units:split(caption)};
+  const card=install({entries:[{kind:'image',id:f.id,numberedLegend:true}]},[f],split,x=>x,()=>{});
+  const pages=card.paginate(0,0);
+  styledWords.length=0;card.show(pages[0]);
+  assert.deepEqual(styledWords,[['bookmaker-first-word','Aster'],['bookmaker-first-word','AsteraceaeAsteraceae']]);
 });
