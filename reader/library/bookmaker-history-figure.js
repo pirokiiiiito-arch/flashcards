@@ -281,7 +281,7 @@
     function paginate(i,start) {
       const f=figures[i], data=metadata(f);
       const points=Math.max(1,f.units.length);
-      if (data.end<=data.offset) {
+      if (data.plain || data.end<=data.offset) {
         return [{kind:'image',figure:i,caption:'',start,end:start+points,subpage:1,captionCount:1,scan:f.scan}];
       }
       const units=f.readablePlate ? f.units : split(normalize(f.caption));

@@ -61,8 +61,17 @@ test('promoted title points, Unicode graphemes and the terminal image point rema
   const title='春の庭園', printed='庭の木々は朝日を受けて静かに光る。'.repeat(4)+'𠮷。';
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
   const fig={id:'park',scan:16,title:'庭園図',alt:'庭園全景',caption:title+printed,units:[...split(title+printed),''],readablePlate:{}};
-  const book={entries:[{kind:'image',id:fig.id,sourceHeadingRows:[{kind:'text',type:'heading',text:title}]}]};
-  const card=window.BookmakerHistoryFigure.install(book,[fig],split,x=>x,()=>{});
+  const cover={id:'cover',scan:1,title:'表紙',caption:'',units:new Array(18)};
+  const book={entries:[{kind:'image',id:fig.id,sourceHeadingRows:[{kind:'text',type:'heading',text:title}]},
+    {kind:'image',id:cover.id,originalScan:1,captionRows:[{type:'heading',text:'庭園'}]}]};
+  const card=window.BookmakerHistoryFigure.install(book,[fig,cover],split,x=>x,()=>{});
+  const coverPages=card.paginate(1,0);
+  assert.equal(coverPages.length,1);
+  assert.equal(coverPages[0].kind,'image');
+  assert.equal(coverPages[0].start,0);
+  assert.equal(coverPages[0].end,18);
+  card.show(coverPages[0]);
+  assert.equal(document.getElementById('figure-caption').textContent,'');
   const start=512;
   const pages=card.paginate(0,start);
   assert.ok(pages.length>2);

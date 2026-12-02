@@ -3,6 +3,27 @@
 (function (root) {
   'use strict';
 
+  // In this verified export the opening scan became four OCR headings and a
+  // crop. Keep the OCR for original comparison, and display the complete scan.
+  function restoreLegacyCover(book) {
+    if (!book.originals?.some(row => row.scan === 1 && row.src)) return;
+    const rows = book.entries;
+    const crop = rows[8];
+    if (crop?.id !== 'p00001-f001' || crop.kind !== 'image' || crop.scan !== 1 ||
+        crop.caption !== '' || crop.captionRows?.length) return;
+    const headings = [];
+    for (let i = 0; i < 4; i++) {
+      const row = rows[i * 2 + 1];
+      if (rows[i * 2]?.kind !== 'break' || row?.kind !== 'text' || row.type !== 'heading' ||
+          row.scan !== 1 || row.id !== 'p00001-l00' + (i + 1)) return;
+      headings.push(row);
+    }
+    const cover = {kind:'image', id:crop.id, scan:1, originalScan:1, sourceScans:[1],
+      title:'表紙', alt:'表紙', caption:'', captionRows:headings};
+    rows.splice(0, 9, cover);
+    return cover;
+  }
+
   // The exported OCR rows stay available verbatim in the original comparison.
   // Only the native paginator receives these source-checked display boundaries.
   function prepareLegacyText(book) {
@@ -390,6 +411,14 @@
         tail.includes("figure.caption = '';\n    figure.units.length = span;")))) return markup;
     let init = 'const paintSheetCaption = (' + prepareCaptions + ')(window.READER_BOOK,' + legacy + ');\n';
     let reader = tail;
+    const figure = '   figures.push(f);flow.push(';
+    if (legacy && reader.includes(figure)) {
+      init += 'const bookmakerLegacyCover = (' + restoreLegacyCover + ')(window.READER_BOOK);\n';
+      // The original crop accounted for one point. Reserve the OCR graphemes
+      // within the same image page so bookmarks on later scans keep their offsets.
+      reader = reader.replace(figure,
+        '   if (entry === bookmakerLegacyCover) f.units.length = 1 + entry.captionRows.reduce((n,row)=>n+split(row.text).length,0);\n' + figure);
+    }
     const heading = '      el.dataset.headingLevel = row.level;';
     const paragraph = "      el.classList.add('book-paragraph');";
     const join = 'sourceJoined:b.joinPrevious===true';

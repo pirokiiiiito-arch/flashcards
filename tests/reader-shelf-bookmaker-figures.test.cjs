@@ -56,6 +56,43 @@ function fixture(version, source, {singleHead=false, prebound=false}={}) {
 function printableCount(text){
   return Array.from(new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(text)).length;
 }
+
+test('the checked cover uses the complete original and preserves the next scan bookmark',()=>{
+  const shell=engine+`
+    const figures=[], flow=[], split=t=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(t)];
+    for(const entry of window.READER_BOOK.entries){
+      if(entry.kind!=='image')continue;
+      const f={units:split(entry.caption)};
+   figures.push(f);flow.push({kind:'image'});
+    }
+    window.firstSpan=figures[0].units.length;
+  `;
+  const headings=['合成資料','春','庭の記録','み\u3099ち'].map((text,i)=>({
+    kind:'text',type:'heading',text,scan:1,id:'p00001-l00'+(i+1),order:i,
+  }));
+  const entries=headings.flatMap(row=>[{kind:'break'},row]);
+  const crop={kind:'image',id:'p00001-f001',scan:1,src:'crop',caption:'',sourceScans:[1]};
+  const following={kind:'text',type:'heading',text:'次の原本',scan:2};
+  entries.push(crop,{kind:'break'},following);
+  function open(hash,originals) {
+    const book={originals,entries:[...entries]}, window={READER_BOOK:book};
+    vm.runInNewContext(apply(shell,hash),{window,Intl,document});
+    return {book,window};
+  }
+  const originals=[{scan:1,src:'uncropped-original'}];
+  const {book,window}=open(edition,originals);
+  assert.equal(book.entries.length,3);
+  const cover=book.entries[0];
+  assert.equal(cover.originalScan,1);
+  assert.equal(cover.src,undefined);
+  assert.equal(cover.caption,'');
+  assert.deepEqual(Array.from(cover.captionRows),headings);
+  assert.equal(book.originals[0].src,'uncropped-original');
+  assert.equal(book.entries.at(-1),following);
+  assert.equal(window.firstSpan,1+headings.reduce((n,row)=>n+printableCount(row.text),0));
+  assert.deepEqual(open('different-export',originals).book.entries,entries);
+  assert.deepEqual(open(edition,[]).book.entries,entries);
+});
 for (const [label,version,source,prebound] of [
   ['legacy mixed sheet','legacy',engine,false],
   ['v17 unopened saved body rows','v17',v17,false],
