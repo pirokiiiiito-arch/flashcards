@@ -497,3 +497,53 @@ test('a registered duplicate retains both source coordinates and points at the m
   const similar={entries:[photo,{...row,text:'芝地'}]};bindSourceTables(similar,[group]);
   assert.equal(similar.entries.length,2);
 });
+
+test('the saved native edition restores source figure groups and invalidated wrap edges',()=>{
+  const digest='a239843f0a42b4bccccf6b83c54e3da37f5219626fb2be0479e047a0a0a858bb';
+  const native=`const bookmakerNativeTables=(function bindSourceTables(book, groups) {
+    const original=book.entries.slice(), replace=new Map(), consumed=new Set();
+    const marker=original.find(r=>r.id==='moved');
+    consumed.add(marker);
+    book.entries=original.flatMap(r=>replace.has(r)?[replace.get(r)]:consumed.has(r)?[]:[r]);
+  })(window.READER_BOOK,window.READER_BOOK.sourceTableGroups);
+window.BookLayout = (() => { return {}; })();`;
+  const head=n=>({kind:'text',type:'heading',scan:18,id:'p00018-l00'+n,
+    sourceHeadingId:'p00018-l00'+n,text:'見出し'+n});
+  const body=(id,text)=>({kind:'text',type:'body',id,text});
+  const heads=[1,2,3].flatMap(i=>[{kind:'break'},head(i)]);
+  const owner={kind:'image',scan:18,id:'p00018-f001',sourceHeadingRows:[],sourceLayoutRows:[body('p00018-l004','説明')]};
+  const left=body('p00031-l022','雨'),right=body('p00031-l031','の日');
+  const figure={kind:'image',id:'p00031-f001'};
+  const moved=body('moved','別図'),survivor={...body('survivor','説明'),printedFlow:'wrap'};
+  const photo={kind:'image',id:'p00031-f002'},label=body('p00031-l002','国名');
+  const joined=(scan,id,order)=>({...body(id,'試験'),scan,order,sourceRef:[scan,order-1]});
+  const wrapPair=(scan,manual)=>{
+    const start={...joined(scan,'left'+scan,1),joinPrevious:true};
+    const picture={kind:'image',id:'photo'+scan,scan,manual};
+    const next={...joined(scan,'right'+scan,2),printedFlow:'wrap'};
+    return [start,picture,next];
+  };
+  const continuous=wrapPair(100,false), authored=wrapPair(101,true),separate=wrapPair(102,false);
+  separate[2].sourceRef[1]+=1;
+  const rows=[...heads,owner,photo,label,left,figure,right,moved,survivor,...continuous,...authored,...separate];
+  function inspect(rows,sha) {
+    const book={entries:rows,sourceTableGroups:[]},window={READER_BOOK:book};
+    const patched=apply(native,sha);
+    assert.equal(apply(patched,sha),patched);
+    vm.runInNewContext(patched,{window});
+    return book;
+  }
+  assert.equal(apply(native,'elsewhere'),native);
+  const saved=inspect(rows,digest);
+  assert.deepEqual(owner.sourceHeadingRows,heads);
+  assert.equal(saved.entries.filter(r=>r.type==='heading').length,0);
+  assert.equal(saved.sourceTableGroups[0].figureId,photo.id);
+  assert.equal(saved.sourceTableGroups[0].rowIds[0],label.id);
+  assert.equal(figure.deferUntilContinuation,true);
+  assert.equal(right.printedFlow,'wrap');
+  assert.equal(saved.entries.find(r=>r.id==='survivor').printedFlow,'paragraph');
+  assert.equal(continuous[1].deferUntilContinuation,true);
+  assert.equal(authored[1].deferUntilContinuation,undefined);
+  assert.equal(separate[1].deferUntilContinuation,undefined);
+  assert.equal(survivor.printedFlow,'wrap');
+});

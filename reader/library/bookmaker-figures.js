@@ -1363,7 +1363,129 @@
     return prior(pages,oldFlow,point);
   }
 
+  // The saved edition predates binding these verified printed regions in BookMaker.
+  // Leave the registered file untouched. The native figure pager uses these
+  // same source rows, including their lengths, for captions and bookmarks.
+  function restorePrintedRegions(book) {
+    const rows=book.entries;
+    const at=rows.findIndex(row=>row.id==='p00018-f001');
+    const plate=rows[at],prefix=rows.slice(Math.max(0,at-6),at);
+    const titles=['p00018-l001','p00018-l002','p00018-l003'];
+    if (plate?.scan===18 && plate.sourceHeadingRows?.length===0 &&
+        plate.sourceLayoutRows?.[0]?.id==='p00018-l004' && prefix.length===6 &&
+        prefix.every((row,n)=>!row.manual && (n%2===0 ? row.kind==='break' :
+          row.kind==='text' && row.type==='heading' && row.id===titles[(n-1)/2] &&
+          row.sourceHeadingId===row.id && row.scan===18))) {
+      plate.sourceHeadingRows=prefix;
+      rows.splice(at-6,6);
+    }
+
+    const photo=rows.findIndex(row=>row.id==='p00031-f002');
+    const label=rows[photo+1];
+    if (photo>=0 && rows[photo].kind==='image' && label?.id==='p00031-l002' &&
+        label.type==='body' && !label.manual && !rows[photo].sourceTableRows &&
+        !book.sourceTableGroups.some(g=>g.rowIds.includes(label.id))) {
+      book.sourceTableGroups.push({scan:31,figureId:rows[photo].id,rowIds:[label.id],role:'graphicText'});
+    }
+
+    const printedName=rows.find(row=>row.id==='p00041-l001');
+    const upperPicture='p00041-f002';
+    const country=book.sourceTableGroups.find(g=>g.scan===41 && g.figureId===upperPicture &&
+      g.role==='runningHeading' && g.rowIds.length===1 && g.rowIds[0]==='p00041-l002');
+    if (country && printedName?.type==='heading' && !printedName.manual &&
+        printedName.sourceHeadingId===printedName.id &&
+        !book.sourceTableGroups.some(g=>g.rowIds.includes(printedName.id))) {
+      book.sourceTableGroups.push({scan:41,figureId:upperPicture,rowIds:[printedName.id],role:'graphicText'});
+    }
+
+    const illustration=rows.findIndex(row=>row.id==='p00031-f001');
+    const left=rows[illustration-1],right=rows[illustration+1];
+    if (illustration>=0 && rows[illustration].kind==='image' &&
+        left?.id==='p00031-l022' && right?.id==='p00031-l031' &&
+        left.type==='body' && right.type==='body' && !left.manual && !right.manual &&
+        !rows[illustration].manual) {
+      rows[illustration].deferUntilContinuation=true;
+      right.printedFlow='wrap';
+    }
+  }
+
+  // A wrap is an edge between two source rows. Once a row has moved to a
+  // figure it can no longer continue into the next paragraph of live prose.
+  function preserveSurvivingJoins(before,after) {
+    function predecessors(rows) {
+      const previous=new Map();
+      let prior;
+      for (const row of rows) {
+        if (row.kind==='image' && row.deferUntilContinuation) continue;
+        if (row.kind==='text') previous.set(row,prior);
+        prior=row;
+      }
+      return previous;
+    }
+    const source=predecessors(before),display=predecessors(after);
+    return after.map(row=>{
+      if (!source.has(row) || source.get(row)===display.get(row)) return row;
+      const first=row.blocks ? row.blocks.find(b=>b && typeof b.text==='string' && b.text.length) : row;
+      if (first?.type!=='body' || (!first.joinPrevious && first.printedFlow!=='wrap')) return row;
+      const block={...first,joinPrevious:false};
+      if (block.printedFlow==='wrap') block.printedFlow='paragraph';
+      return row.blocks ? {...row,blocks:row.blocks.map(b=>b===first?block:b)} : block;
+    });
+  }
+
+  function deferInterruptedWraps(book) {
+    const rows=book.entries;
+    for (let i=0;i<rows.length;i++) {
+      const right=rows[i];
+      if (right.type!=='body' || right.printedFlow!=='wrap' || right.manual || !right.sourceRef) continue;
+      let j=i-1;
+      while (j>=0 && rows[j].kind==='image' && !rows[j].manual) j--;
+      const left=rows[j];
+      if (j===i-1 || left?.type!=='body' || left.manual || !left.joinPrevious ||
+          !left.sourceRef || left.scan!==right.scan || left.sourceRef[0]!==right.scan ||
+          right.sourceRef[0]!==right.scan || left.sourceRef[1]+1!==right.sourceRef[1] ||
+          left.order+1!==right.order) continue;
+      // The export moved the initial cross-scan continuation before its figures.
+      // The second source row retains its verified wrap to that initial row.
+      for (let k=j+1;k<i;k++) rows[k].deferUntilContinuation=true;
+    }
+  }
+
+  function updateRegisteredWordBreaks(engine) {
+    const column='if (!protectedBoundary(units, i, true, ruby)) ends.push(i);';
+    const empty='if (!end && emptyPage) {';
+    if (!engine.includes('const bookmakerHistoryTextPager=(function createHistoryPager(') ||
+        !engine.includes(column) || !engine.includes(empty)) return engine;
+    return engine.replace(column,String.raw`const afterSeparator = units[i-1]==='・' && /[\p{Script=Katakana}ー]/u.test(units[i-2]||'') &&
+            /\p{Script=Katakana}/u.test(units[i]) && !/^[ァィゥェォッャュョヮヵヶㇰ-ㇿ]/u.test(units[i]);
+          if (!protectedBoundary(units, i, !afterSeparator, ruby)) ends.push(i);`).replace(empty,empty+`
+        const stops = wordEnds(units, ruby);
+        for (let i = stops.length - 1; i >= 0 && stops[i] > off; i--) {
+          const count = stops[i] - off;
+          if (count <= maximum) return count;
+        }`);
+  }
+
+  function updateRegisteredGeometry(markup,sha256) {
+    if (sha256!=='a239843f0a42b4bccccf6b83c54e3da37f5219626fb2be0479e047a0a0a858bb') return markup;
+    const tables='const bookmakerNativeTables=(function bindSourceTables(book, groups) {';
+    const bind='book.entries=original.flatMap(r=>replace.has(r)?[replace.get(r)]:consumed.has(r)?[]:[r]);';
+    const installed='const preserveSurvivingJoins=';
+    const begin=markup.lastIndexOf(tables);
+    if (begin<0 || markup.includes(installed) || !markup.includes(bind,begin)) return markup;
+    let suffix=markup.slice(begin).replace(bind,bind+'\n      book.entries=preserveSurvivingJoins(original,book.entries);');
+    const headingRole="['captionFragmentDuplicate','artworkHeading'].includes(rowRoles.get(r.id)) ?";
+    suffix=suffix.replace(headingRole,()=>headingRole.slice(0,-2)+
+      " || (rowRoles.get(r.id)==='graphicText' && r.type==='heading') ?");
+    const layout='\nwindow.BookLayout = (() => {';
+    suffix=suffix.replace(layout,()=>'\n('+deferInterruptedWraps+')(window.READER_BOOK);'+layout);
+    suffix=updateRegisteredWordBreaks(suffix);
+    return markup.slice(0,begin)+installed+preserveSurvivingJoins+';\n('+
+      restorePrintedRegions+')(window.READER_BOOK);\n'+suffix;
+  }
+
   function apply(markup, sha256) {
+    markup=updateRegisteredGeometry(markup,sha256);
     const lazy='const group = groups.find(g => g.end > point) || groups.at(-1);';
     const nativeTables=markup.includes('<meta name="bookmaker-native-tables" content="1">') &&
       markup.includes('const bookmakerNativeTablePages=') && markup.includes('const bookmakerNativeTables=');

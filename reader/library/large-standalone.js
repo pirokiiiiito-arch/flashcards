@@ -196,10 +196,18 @@
     closeGroup();
 
     let current, complete = false, geometry = '', cursor = 0, timer, hidden = false;
+    let failedGroup, failedMessage;
     function measure(group) {
       if (!group.pages) {
-        group.pages = paginateAll(group.items, group.start);
-        if (!group.pages.length || group.pages.at(-1).end !== group.end) throw Error('読書位置と組版結果が一致しません');
+        const result = paginateAll(group.items, group.start);
+        if (!result?.length || result.at(-1).end !== group.end) throw Error('読書位置と組版結果が一致しません');
+        group.pages = result;
+      }
+      if (group === failedGroup) {
+        if (warning === failedMessage) warning = '';
+        const status = $('shelf-status');
+        if (status.textContent === failedMessage) status.textContent = warning || String(book.status || '見本・原本未登録');
+        failedGroup = failedMessage = undefined;
       }
       return group.pages;
     }
@@ -246,7 +254,8 @@
         const until = performance.now() + 10;
         do {
           if (cursor >= groups.length) { finish(); return; }
-          measure(groups[cursor++]);
+          measure(groups[cursor]);
+          cursor++;
         } while (performance.now() < until);
         // As earlier pages become known, the current page number can be shown.
         if (shownPage && pages[index] === shownPage && $('page-major').textContent === 'ページ数を計算中')
@@ -254,6 +263,8 @@
         queue();
       } catch (error) {
         warning = String(error.message || error);
+        failedGroup = groups[cursor];
+        failedMessage = warning;
         $('shelf-status').textContent = warning;
       }
     }

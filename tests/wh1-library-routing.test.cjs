@@ -203,7 +203,7 @@ test('all bookshelf covers use written book titles and never fetch or display ph
   assert.match(css, /\.cover-title\{/);
   assert.doesNotMatch(index, /<script src="\.\/book-covers\.js"><\/script>/);
   assert.doesNotMatch(sw, /'\.\/book-covers\.js'/);
-  assert.match(sw, /private-bookshelf-shell-v60-whole-book-ocr-20261201/);
+  assert.match(sw, /private-bookshelf-shell-v61-print-layout-20261203/);
 });
 
 test('versioned shelf helper/app and fresh service-worker updates leave generic reader storage contracts intact', () => {
