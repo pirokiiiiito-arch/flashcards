@@ -161,16 +161,22 @@ def exercise(page, cdp, *, diagnose=False):
     card = image_pages[0]
     cases = []
 
-    def reset():
-        cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1})
+    def reset(*, fresh=False):
+        if fresh:
+            # Native pinch cases start with a real navigation and the page's
+            # initial-scale, without a page-scale override in this document.
+            page.reload(wait_until="load")
+            page.wait_for_function("() => window.StandardReader && StandardReader.inspect().pages>2 && !StandardReader.inspect().paintPending")
+        else:
+            cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1})
         page.wait_for_function("() => !StandardReader.inspect().zoomed")
         page.evaluate("n=>StandardReader.gotoPage(n)", card)
         page.wait_for_function("n=>StandardReader.inspect().index===n && !StandardReader.inspect().paintPending", arg=card)
         page.wait_for_selector("#figure-stage:not([hidden]) .figure-bundle:not(.bookmaker-original-only)")
         page.evaluate("window.__touchTrace=[]")
 
-    def record(name, expected, action):
-        reset()
+    def record(name, expected, action, *, fresh=False):
+        reset(fresh=fresh)
         observed = action() or {}
         settle(page)
         state = page.evaluate("StandardReader.inspect()")
@@ -216,15 +222,21 @@ def exercise(page, cdp, *, diagnose=False):
         if not box:
             raise AssertionError("The native pinch must start on the real figure image")
         before = viewport()
-        cdp.send("Input.synthesizePinchGesture", dict(
-            x=box["x"] + box["width"] / 2, y=box["y"] + box["height"] / 2,
-            scaleFactor=2, relativeSpeed=400, gestureSourceType="touch"))
-        page.wait_for_timeout(180)
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        # Same physical two-touch sequence as the existing plant/word native
+        # pinch regressions: both fingers start together and spread gradually.
+        touches(cdp, "touchStart", [(x - 35, y), (x + 35, y)])
+        for step in range(1, 7):
+            half = 35 + (88 - 35) * step / 6
+            touches(cdp, "touchMove", [(x - half, y), (x + half, y)])
+            page.wait_for_timeout(35)
+        touches(cdp, "touchEnd", [])
+        page.wait_for_timeout(250)
         after = viewport()
         return dict(checks=dict(nativePinchZoom=after["scale"] > 1.2),
                     viewportBefore=before, viewportAfter=after)
 
-    record("native_pinch_zoom_no_turn", card, native_pinch)
+    record("native_pinch_zoom_no_turn", card, native_pinch, fresh=True)
 
     def native_zoomed_pan():
         pinch = native_pinch()
@@ -244,7 +256,7 @@ def exercise(page, cdp, *, diagnose=False):
                                 zoomRetained=after["scale"] > 1.2),
                     viewportBeforePan=before, viewportAfterPan=after)
 
-    record("native_zoomed_pan_no_turn", card, native_zoomed_pan)
+    record("native_zoomed_pan_no_turn", card, native_zoomed_pan, fresh=True)
 
     def zoomed_drag():
         # This changes Chromium's own visual viewport, not a JS zoomed flag or
