@@ -94,7 +94,7 @@ class LargeCacheLifecycle(unittest.TestCase):
                 dict(engine=BROWSER, method='Real browser IndexedDB and service worker; not an iPhone certification', cases=RESULTS),
                 ensure_ascii=False, indent=2) + '\n')
 
-    def exercise_route(self, route):
+    def exercise_route(self, route, repair=False):
         context = self.browser.new_context()
         try:
             old = context.new_page(); old.goto(self.base + 'probe.html')
@@ -110,6 +110,14 @@ class LargeCacheLifecycle(unittest.TestCase):
             session = context.new_cdp_session(old) if BROWSER == 'chromium' else None
             if session:
                 session.send('Page.setWebLifecycleState', {'state': 'frozen'})
+            if repair:
+                newer.evaluate('''async()=>{
+                  const db=await new Promise((ok,no)=>{const r=indexedDB.open('private-bookshelf-large-reader-v2',1);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+                  await new Promise((ok,no)=>{const tx=db.transaction(['books','markup'],'readwrite');
+                    const r=tx.objectStore('books').get('demo');r.onsuccess=()=>tx.objectStore('markup').put('corrupt compact markup',['demo',r.result.ready.generation]);
+                    tx.oncomplete=ok;tx.onabort=()=>no(tx.error)});db.close();
+                }''')
+                newer.evaluate(PREPARE, dict(letter='a', pixels=PIXELS['a'], display=False))
             for letter in ('b', 'c', 'd'):
                 newer.evaluate(PREPARE, dict(letter=letter, pixels=PIXELS[letter], display=False))
             newer.evaluate('LargeBookCache.collect("demo")')
@@ -138,6 +146,7 @@ class LargeCacheLifecycle(unittest.TestCase):
             }''')
             self.assertEqual(count, 2)
             RESULTS.append(dict(route=route, oldUnreadImage='red_original_preserved', newEditions=3,
+                                sameShaRepair=repair,
                                 suspended='chromium_frozen' if session else 'background_tab',
                                 clockAdvancedTo=2040, newReaderAfterBlockedProbe='passed',
                                 oldEditionAfterClose='collected', retainedIdleEditions=count))
@@ -149,6 +158,53 @@ class LargeCacheLifecycle(unittest.TestCase):
 
     def test_old_worker_uses_blob_fallback_and_preserves_old_reader(self):
         self.exercise_route('old-worker-blob-fallback')
+
+    def test_worker_same_sha_repair_is_retained_until_the_old_reader_leaves(self):
+        self.exercise_route('worker-v2', repair=True)
+
+    def test_native_guard_close_before_notification_cannot_return_a_reader(self):
+        context = self.browser.new_context()
+        try:
+            page = context.new_page(); page.goto(self.base + 'probe.html')
+            page.evaluate(PREPARE, dict(letter='a', pixels=PIXELS['a'], display=False))
+            checks = page.evaluate('''async pixels=>{
+              const observations=[];
+              for(const mode of ['prepare','retain']){
+                const original=indexedDB.open.bind(indexedDB);let guards=0,closed=false;
+                indexedDB.open=(name,...args)=>{
+                  const request=original(name,...args);
+                  if(name.includes('-guard-')&&++guards===(mode==='prepare'?2:1))
+                    request.addEventListener('success',()=>Promise.resolve().then(()=>{
+                      // Native close() changes the connection state immediately
+                      // and does not emit onclose: a JS flag alone cannot detect it.
+                      request.result.close();closed=true;
+                    }));
+                  return request;
+                };
+                let rejected=false,message='';
+                try{
+                  const handle=mode==='retain'?await LargeBookCache.retain('demo','a'.repeat(64)):
+                    await LargeBookCache.prepare('demo','b'.repeat(64),async put=>{
+                      const bytes=Uint8Array.from(atob(pixels),c=>c.charCodeAt(0));
+                      await put(0,new Blob([bytes],{type:'image/png'}));return '<main>next</main>';
+                    });
+                  await handle.release();
+                }catch(error){rejected=true;message=error.message;}
+                finally{indexedDB.open=original;}
+                const db=await new Promise((ok,no)=>{const r=indexedDB.open('private-bookshelf-large-reader-v2',1);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+                const info=await new Promise((ok,no)=>{const r=db.transaction('books').objectStore('books').get('demo');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+                db.close();observations.push({mode,closed,rejected,message,readers:info.editions.flatMap(row=>row.readers).length,stage:!!info.stage});
+              }
+              return observations;
+            }''', PIXELS['b'])
+            for check in checks:
+                self.assertTrue(check['closed'] and check['rejected'], check)
+                self.assertIn('保持が中断', check['message'])
+                self.assertEqual(check['readers'], 0, check)
+                self.assertFalse(check['stage'], check)
+            RESULTS.append(dict(route='native_guard_close_before_notification', checks=checks))
+        finally:
+            context.close()
 
 
 if __name__ == '__main__':

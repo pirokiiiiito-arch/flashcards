@@ -7,7 +7,8 @@ globalThis.LargeBookCache = (() => {
   const LEGACY = 'private-bookshelf-large-reader-v1';
   const ALL = ['books', 'markup', 'images'];
   const IDLE_EDITIONS = 2;
-  const pendingDeletes = new Map(), localReaders = new Set();
+  const pendingDeletes = new Map(), localReaders = new Set(), readerGuards = new WeakMap();
+  const lostReader = () => Error('読書画像の保持が中断されました。本棚からもう一度開いてください');
 
   function open(name = NAME) {
     return new Promise((resolve, reject) => {
@@ -35,6 +36,15 @@ globalThis.LargeBookCache = (() => {
     const rows = editions(info);
     for (let n = rows.length - 1; n >= 0; n--) if (rows[n].sha === sha && !rows[n].damaged) return rows[n];
   }
+  function selectedImage(info, sha) {
+    const ready = selected(info, sha);
+    if (ready) return ready;
+    // During repair, a live reader may still use unaffected images from its
+    // own verified edition. A missing image stays missing; never change SHA.
+    const rows = editions(info);
+    for (let n = rows.length - 1; n >= 0; n--)
+      if (rows[n].sha === sha && rows[n].readers?.length) return rows[n];
+  }
   function guardName(token) {
     if (typeof token !== 'string' || !/^\d+(?:-\d+){3}$/.test(token)) throw Error('読書セッションの識別情報が不正です');
     return NAME + '-guard-' + token;
@@ -45,12 +55,19 @@ globalThis.LargeBookCache = (() => {
   function guard(token = identifier()) {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(guardName(token), 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('alive');
       req.onsuccess = () => {
         const db = req.result;
         let active = true;
         db.onclose = () => { active = false; };
         // Deliberately do not close on versionchange: that is a collector probe.
-        resolve({token, alive: () => active, close() { active = false; db.close(); }});
+        resolve({token, alive() {
+          if (!active) return false;
+          // A forced close sets the native close-pending flag before its close
+          // event is delivered. Probe it synchronously at each publication edge.
+          try { db.transaction('alive', 'readonly'); return true; }
+          catch (_) { active = false; return false; }
+        }, close() { active = false; db.close(); }});
       };
       req.onerror = () => reject(req.error);
     });
@@ -109,7 +126,7 @@ globalThis.LargeBookCache = (() => {
     const db = await open(name);
     try {
       return await withBook(db, id, ['books', 'images'], 'readonly', (tx, info, done) => {
-        const row = generation ? editions(info).find(r => r.generation === generation && r.sha === sha) : selected(info, sha);
+        const row = generation ? editions(info).find(r => r.generation === generation && r.sha === sha) : selectedImage(info, sha);
         const result = {found: Boolean(row) || editions(info).some(r => r.sha === sha), blob: null}; done(result);
         if (!row || index >= row.count) return;
         const req = tx.objectStore('images').get([id, row.generation, index]);
@@ -139,6 +156,12 @@ globalThis.LargeBookCache = (() => {
         const rows = editions(info);
         for (const row of rows) row.readers = (row.readers || []).filter(token => !dead.has(token));
         const keep = new Set(rows.filter(row => !row.damaged).slice(-IDLE_EDITIONS).map(row => row.generation));
+        // Worker URLs address a SHA. If an old reader still holds a damaged
+        // generation, retain that SHA's repaired generation as well.
+        for (const row of rows) if (row.readers.length) {
+          const usable = selected(info, row.sha);
+          if (usable) keep.add(usable.generation);
+        }
         info.editions = rows.filter(row => {
           if (keep.has(row.generation) || row.readers.length) return true;
           discard(tx, id, row.generation); return false;
@@ -160,7 +183,7 @@ globalThis.LargeBookCache = (() => {
       },
       async release() {
         if (released) return;
-        released = true; held.close(); localReaders.delete(handle);
+        released = true; held.close(); localReaders.delete(handle); readerGuards.delete(handle);
         globalThis.removeEventListener?.('pagehide', leave);
         const db = await open();
         try {
@@ -174,20 +197,33 @@ globalThis.LargeBookCache = (() => {
         await unusedGuard(held.token);
         await collect(id);
       }};
-    localReaders.add(handle); handle.bindLifecycle(); return handle;
+    readerGuards.set(handle, held); localReaders.add(handle); handle.bindLifecycle(); return handle;
   }
 
   async function retainGeneration(db, id, sha, generation, markup) {
     const held = await guard();
     try {
       const attached = await withBook(db, id, ['books'], 'readwrite', (tx, info, done) => {
+        if (!held.alive()) throw lostReader();
         const row = editions(info).find(r => r.generation === generation && r.sha === sha && !r.damaged);
         if (!row) { done(false); return; }
         row.readers = [...(row.readers || []), held.token];
         tx.objectStore('books').put(info, id); done(true);
       });
-      if (attached) return readerHandle(id, sha, generation, held, markup);
-    } catch (error) { held.close(); unusedGuard(held.token); throw error; }
+      if (attached) {
+        if (!held.alive()) throw lostReader();
+        return readerHandle(id, sha, generation, held, markup);
+      }
+    } catch (error) {
+      held.close();
+      await withBook(db, id, ['books'], 'readwrite', (tx, info) => {
+        const row = editions(info).find(r => r.generation === generation && r.sha === sha);
+        if (!row) return;
+        row.readers = (row.readers || []).filter(token => token !== held.token);
+        tx.objectStore('books').put(info, id);
+      }).catch(() => {});
+      unusedGuard(held.token); throw error;
+    }
     held.close(); await unusedGuard(held.token); return null;
   }
   async function retain(id, sha) {
@@ -197,6 +233,7 @@ globalThis.LargeBookCache = (() => {
       const row = await withBook(db, id, ['books'], 'readonly', (_, info, done) => done(selected(info, sha)));
       const handle = row && await retainGeneration(db, id, sha, row.generation);
       if (!handle) throw Error('この版の読書画像が見つかりません。本棚からもう一度開いてください');
+      if (!readerGuards.get(handle)?.alive()) { await handle.release().catch(() => {}); throw lostReader(); }
       return handle;
     } finally { db.close(); }
   }
@@ -285,24 +322,31 @@ globalThis.LargeBookCache = (() => {
         newReader = await guard();
         await withBook(db, id, ALL, 'readwrite', (tx, info) => {
           requireStage(info, generation, epoch, writer);
+          if (!newReader.alive()) throw lostReader();
           const ready = {sha, generation, count: imageCount, markupHash, readers: [newReader.token]};
           tx.objectStore('markup').put(markup, [id, generation]);
           info.editions = [...editions(info), ready]; info.ready = ready; delete info.stage;
           tx.objectStore('books').put(info, id);
         });
+        if (!newReader.alive()) throw lostReader();
         const result = readerHandle(id, sha, generation, newReader, markup);
         newReader = null; return result;
       };
       const result = await (locks ? locks.request(NAME + '/' + id, run) : run());
       // Collection is best effort; its failure must not invalidate a committed book.
       await collect(id).catch(() => {});
+      if (!readerGuards.get(result)?.alive()) { await result.release().catch(() => {}); throw lostReader(); }
       return result;
     } catch (error) {
       newReader?.close(); if (newReader) unusedGuard(newReader.token);
       await withBook(db, id, ALL, 'readwrite', (tx, info) => {
-        if (info.stage?.generation !== generation) return;
-        discard(tx, id, generation); delete info.stage;
-        tx.objectStore('books').put(info, id);
+        let changed = false;
+        const row = newReader && editions(info).find(r => r.generation === generation);
+        if (row) { row.readers = (row.readers || []).filter(token => token !== newReader.token); changed = true; }
+        if (info.stage?.generation === generation) {
+          discard(tx, id, generation); delete info.stage; changed = true;
+        }
+        if (changed) tx.objectStore('books').put(info, id);
       }).catch(() => {});
       if (error?.name === 'QuotaExceededError') throw Error('読書画像を保存する空き容量が不足しています。端末の空き容量を増やしてから、もう一度開いてください');
       throw error;

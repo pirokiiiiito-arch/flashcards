@@ -608,7 +608,7 @@ function admittedBookshelfNavUI(root,policy){
     // Exact reviewed lifecycle code; no compatibility baseline is expanded.
     if(cacheRecovery)Object.assign(files,{
       'reader/library/storage.js':'11ce3a76b83291d2da0409c3615ebf7fc79f46b67a4f70d9264f39eaa584eb2b',
-      'reader/library/large-book-cache.js':'eafe8e19c2e03c0a9ac67943c4abfaaedf62c31bfa95651a268ebe6f11dcd120',
+      'reader/library/large-book-cache.js':'e579087f86ee2950540fdfaec3699e0904247949b14c8cebd9284ef072df902c',
       'reader/library/large-book-images.js':'1fb46a15f7b81fcfe214019b1424ef33c1ad8c907bfdb0f9571ed10a5c41178d'
     });
     if(reviewedFlow)files['reader/library/bookmaker-history-text.js']=markedHeadingSizes ? '82f99d951f2e1cac0b72f2ec5f07c6661b5c95c893d03e7a4ddc3030206030e2' : sharedFigureLegends ? '3616994c0acab24e109976c5db4d8c5fc0d4eac4901d88df4858b2644a6f5e4a' : '27f96cb75e7b35565940131f8d2331cdd8571b04150976fdd5c3288755fde71d';

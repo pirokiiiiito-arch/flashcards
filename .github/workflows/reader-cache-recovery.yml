@@ -62,8 +62,8 @@ jobs:
           node --check reader/library/large-book-cache.js
           node --check reader/library/large-book-images.js
           node --test tests/reader-shelf-large-book-images.test.cjs tests/reader-shelf-large-browser.test.cjs
-          python -m unittest discover -v -s tests -p 'test_reader_shelf_storage*.py'
-          python -m unittest discover -v -s tests -p 'test_reader_shelf_large_book_cache*.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_storage*.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_large_book_cache*.py'
       - name: Verify IndexedDB lifecycle in WebKit
         if: matrix.browser == 'webkit'
         env:
@@ -71,5 +71,5 @@ jobs:
           SHELF_CACHE_ROOT: ${{ github.workspace }}/reader/library
           SHELF_BROWSER: webkit
         run: |
-          python -m unittest discover -v -s tests -p 'test_reader_shelf_storage_lifecycle.py'
-          python -m unittest discover -v -s tests -p 'test_reader_shelf_large_book_cache_lifecycle.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_storage_lifecycle.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_large_book_cache_lifecycle.py'
