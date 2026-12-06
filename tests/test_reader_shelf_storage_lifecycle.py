@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import unittest
 
 from playwright.sync_api import sync_playwright
@@ -59,6 +60,9 @@ class ShelfStorageLifecycle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
+        cls.browser = None
+        if ENGINE == 'webkit':
+            return
         options = {}
         if ENGINE == 'chromium':
             executable = os.environ.get('CHROME_PATH') or os.environ.get('CHROME_BIN') or shutil.which('chromium') or shutil.which('google-chrome')
@@ -69,14 +73,25 @@ class ShelfStorageLifecycle(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
+        try:
+            if cls.browser is not None:
+                cls.browser.close()
+        finally:
+            cls.playwright.stop()
 
     def setUp(self):
-        self.context = self.browser.new_context()
+        if ENGINE == 'webkit':
+            # WebKit deliberately rejects IndexedDB Blob writes in ephemeral
+            # contexts (WebKit bug 286561). Exercise ordinary saved-book storage
+            # with a separate persistent profile for each test instead.
+            profile = tempfile.TemporaryDirectory(prefix='shelf-storage-webkit-')
+            self.addCleanup(profile.cleanup)
+            self.context = self.playwright.webkit.launch_persistent_context(profile.name)
+        else:
+            self.context = self.browser.new_context()
+        self.addCleanup(self.context.close)
         self.context.add_init_script(HELPERS)
         self.context.route(ORIGIN + '/**', self.serve)
-        self.addCleanup(self.context.close)
 
     @staticmethod
     def serve(route):

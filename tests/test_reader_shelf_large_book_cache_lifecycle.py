@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import tempfile
 import threading
 import unittest
 import zlib
@@ -84,18 +85,34 @@ class LargeCacheLifecycle(unittest.TestCase):
             executable = os.environ.get('CHROME_PATH') or shutil.which('google-chrome') or shutil.which('chromium')
             if executable:
                 options['executable_path'] = executable
-        cls.browser = getattr(cls.manager, BROWSER).launch(**options)
+        # WebKit's non-persistent contexts intentionally reject IndexedDB Blob
+        # values (https://bugs.webkit.org/show_bug.cgi?id=286561). Exercise its
+        # regular storage mode in a separate temporary profile for each case.
+        cls.browser = None if BROWSER == 'webkit' else getattr(cls.manager, BROWSER).launch(**options)
 
     @classmethod
     def tearDownClass(cls):
-        cls.browser.close(); cls.manager.stop(); cls.server.shutdown(); cls.server.server_close()
+        if cls.browser is not None:
+            cls.browser.close()
+        cls.manager.stop(); cls.server.shutdown(); cls.server.server_close()
         if os.environ.get('SHELF_CACHE_BROWSER_REPORT'):
             Path(os.environ['SHELF_CACHE_BROWSER_REPORT']).write_text(json.dumps(
-                dict(engine=BROWSER, method='Real browser IndexedDB and service worker; not an iPhone certification', cases=RESULTS),
+                dict(engine=BROWSER,
+                     storageMode='persistent_profile' if BROWSER == 'webkit' else 'nonpersistent_context',
+                     method='Real browser IndexedDB and service worker; not an iPhone certification', cases=RESULTS),
                 ensure_ascii=False, indent=2) + '\n')
 
+    def new_reader_context(self):
+        if BROWSER == 'webkit':
+            profile = tempfile.TemporaryDirectory(prefix='bookmaker-image-cache-webkit-')
+            # Existing test finally blocks close the context (and its browser)
+            # before unittest runs this profile cleanup, including on failures.
+            self.addCleanup(profile.cleanup)
+            return self.manager.webkit.launch_persistent_context(profile.name)
+        return self.browser.new_context()
+
     def exercise_route(self, route, repair=False):
-        context = self.browser.new_context()
+        context = self.new_reader_context()
         try:
             old = context.new_page(); old.goto(self.base + 'probe.html')
             worker = 'worker.js' if route == 'worker-v2' else 'old-worker.js'
@@ -163,7 +180,7 @@ class LargeCacheLifecycle(unittest.TestCase):
         self.exercise_route('worker-v2', repair=True)
 
     def test_native_guard_close_before_notification_cannot_return_a_reader(self):
-        context = self.browser.new_context()
+        context = self.new_reader_context()
         try:
             page = context.new_page(); page.goto(self.base + 'probe.html')
             page.evaluate(PREPARE, dict(letter='a', pixels=PIXELS['a'], display=False))
