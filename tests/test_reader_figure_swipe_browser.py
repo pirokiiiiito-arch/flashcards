@@ -17,6 +17,7 @@ import re
 import shutil
 import struct
 import threading
+import traceback
 from urllib.parse import urlsplit
 import zlib
 
@@ -74,7 +75,7 @@ for(const type of ['touchstart','touchmove','touchend','touchcancel']){
    changed:event.changedTouches.length,target:event.target.id||event.target.className,
    trusted:event.isTrusted,inReader:!!event.target.closest?.('#reader-main')};
   window.__touchTrace.push(row);
-  queueMicrotask(()=>{row.prevented=event.defaultPrevented;});
+  setTimeout(()=>{row.prevented=event.defaultPrevented;},0);
  },{capture:true,passive:true});
 }
 </script>"""
@@ -152,21 +153,27 @@ def card_point(page, surface, dx=0):
     }""", dx)
 
 
-def exercise(page, cdp, *, diagnose=False):
+def exercise(page, cdp, *, diagnose=False, cases=None):
     page.wait_for_function("() => window.StandardReader && StandardReader.inspect().pages>2 && !StandardReader.inspect().paintPending")
     page.evaluate("document.fonts.ready")
     image_pages = page.evaluate("StandardReader.pageManifest().map((p,i)=>p.kind==='image'?i:-1).filter(i=>i>=0)")
     if len(image_pages) != 1 or image_pages[0] < 1:
         raise AssertionError("The fixture must have one short-caption card with a prior and following page")
     card = image_pages[0]
-    cases = []
+    cases = [] if cases is None else cases
 
     def reset(*, fresh=False):
+        nonlocal page, cdp
         if fresh:
-            # Native pinch cases start with a real navigation and the page's
-            # initial-scale, without a page-scale override in this document.
-            page.reload(wait_until="load")
+            # A new tab has no prior page-scale override or restored zoom.
+            # Reloading the same URL can retain the previous viewport scale.
+            old_page, url = page, page.url
+            page = old_page.context.new_page()
+            page.goto(url, wait_until="load")
+            cdp = page.context.new_cdp_session(page)
+            old_page.close()
             page.wait_for_function("() => window.StandardReader && StandardReader.inspect().pages>2 && !StandardReader.inspect().paintPending")
+            page.evaluate("document.fonts.ready")
         else:
             cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1})
         page.wait_for_function("() => !StandardReader.inspect().zoomed")
@@ -288,16 +295,17 @@ def main():
                 context = browser.new_context(viewport=dict(width=390, height=844),
                                               is_mobile=True, has_touch=True, device_scale_factor=1,
                                               locale="ja-JP", service_workers="block")
+                context.on("page", lambda opened: opened.on("pageerror", lambda error: report["errors"].append(str(error))))
                 page = context.new_page()
-                page.on("pageerror", lambda error: report["errors"].append(str(error)))
                 page.goto(url, wait_until="load")
                 cdp = context.new_cdp_session(page)
                 report["browserVersion"] = browser.version
-                report["cases"] = exercise(page, cdp, diagnose=args.diagnose)
+                exercise(page, cdp, diagnose=args.diagnose, cases=report["cases"])
             finally:
                 browser.close()
     except Exception as error:
         report["errors"].append(type(error).__name__ + ": " + str(error))
+        report["exceptionTrace"] = traceback.format_exc()
     report["passed"] = bool(report["cases"]) and not report["errors"] and all(case["passed"] for case in report["cases"])
     output = json.dumps(report, ensure_ascii=False, indent=2)
     print(output)
