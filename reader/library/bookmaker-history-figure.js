@@ -191,6 +191,11 @@ window.addEventListener('bookmaker-printed-wraps',event=>refreshPrintedWraps(eve
 }
 .figure-stage:has(> .figure-bundle){display:block;writing-mode:horizontal-tb;isolation:isolate}
 .figure-stage[hidden],.figure-bundle [hidden]{display:none!important}
+/* A normal figure card owns both one-finger axes. Nested overflow containers
+   need the same policy; pinch zoom and panning while zoomed stay native. */
+#reader-main:has(#figure-stage:not([hidden]) > .figure-bundle:not(.bookmaker-original-only)){touch-action:pinch-zoom}
+#reader-main:has(#figure-stage:not([hidden]) > .figure-bundle:not(.bookmaker-original-only)) *{touch-action:inherit}
+body.zoomed #reader-main:has(#figure-stage:not([hidden]) > .figure-bundle:not(.bookmaker-original-only)){touch-action:pan-x pan-y pinch-zoom}
 .sheet:has(.figure-stage:not([hidden]) > .figure-bundle){padding:10px 12px;max-width:520px}
 @media(max-height:664px){.sheet:has(.figure-stage:not([hidden]) > .figure-bundle){padding:6px 9px}}
 @media(min-width:700px){.sheet:has(.figure-stage:not([hidden]) > .figure-bundle){max-width:560px;border:1px solid #e4e6de}}
@@ -557,7 +562,9 @@ ${figureBody} #page-minor{font-size:10px}
       if (event.touches.length!==1 || !active()) { touch=null; return; }
       if (!touch) return;
       const point=event.touches[0], dx=Math.abs(point.clientX-touch.x), dy=Math.abs(point.clientY-touch.y);
-      if (dy>14 && dy>dx*1.15 && event.cancelable) event.preventDefault();
+      const vertical=dy>14 && dy>dx*1.15;
+      const horizontal=dx>14 && dx>dy*1.35;
+      if ((vertical || horizontal) && event.cancelable) event.preventDefault();
     },{passive:false});
     main.addEventListener('touchcancel',()=>{touch=null;},{passive:true});
     main.addEventListener('touchend',event=>{

@@ -72,7 +72,7 @@ for(const type of ['touchstart','touchmove','touchend','touchcancel']){
  window.addEventListener(type,event=>{
   const row={type,cancelable:event.cancelable,touches:event.touches.length,
    changed:event.changedTouches.length,target:event.target.id||event.target.className,
-   trusted:event.isTrusted};
+   trusted:event.isTrusted,inReader:!!event.target.closest?.('#reader-main')};
   window.__touchTrace.push(row);
   queueMicrotask(()=>{row.prevented=event.defaultPrevented;});
  },{capture:true,passive:true});
@@ -171,14 +171,21 @@ def exercise(page, cdp, *, diagnose=False):
 
     def record(name, expected, action):
         reset()
-        action()
+        observed = action() or {}
         settle(page)
         state = page.evaluate("StandardReader.inspect()")
         trace = page.evaluate("window.__touchTrace")
         trusted = bool(trace) and all(event["trusted"] for event in trace)
+        on_reader = any(event["type"] == "touchstart" and event["inReader"] for event in trace)
+        checks = observed.pop("checks", {})
         result = dict(case=name, before=card, expected=expected, after=state["index"],
-                      passed=state["index"] == expected and trusted, trustedInput=trusted,
+                      passed=state["index"] == expected and trusted and on_reader and not state["warning"] and all(checks.values()),
+                      trustedInput=trusted, startedOnReader=on_reader,
                       scale=page.evaluate("visualViewport.scale"), warning=state["warning"])
+        if checks:
+            result["checks"] = checks
+        if observed:
+            result["observed"] = observed
         if diagnose or not result["passed"]:
             result["touchEvents"] = trace
         cases.append(result)
@@ -199,6 +206,45 @@ def exercise(page, cdp, *, diagnose=False):
     record("two_fingers_no_turn", card,
            lambda: drag(page, cdp, card_point(page, "image"), -75, fingers=2))
     record("cancel_no_turn", card, lambda: drag(page, cdp, card_point(page, "image"), -90, cancel=True))
+
+    def viewport():
+        return page.evaluate("""() => ({scale:visualViewport.scale,
+          left:visualViewport.offsetLeft,top:visualViewport.offsetTop})""")
+
+    def native_pinch():
+        box = page.locator("#figure-image").bounding_box()
+        if not box:
+            raise AssertionError("The native pinch must start on the real figure image")
+        before = viewport()
+        cdp.send("Input.synthesizePinchGesture", dict(
+            x=box["x"] + box["width"] / 2, y=box["y"] + box["height"] / 2,
+            scaleFactor=2, relativeSpeed=400, gestureSourceType="touch"))
+        page.wait_for_timeout(180)
+        after = viewport()
+        return dict(checks=dict(nativePinchZoom=after["scale"] > 1.2),
+                    viewportBefore=before, viewportAfter=after)
+
+    record("native_pinch_zoom_no_turn", card, native_pinch)
+
+    def native_zoomed_pan():
+        pinch = native_pinch()
+        before = viewport()
+        trace_start = page.evaluate("window.__touchTrace.length")
+        # CDP touch coordinates are in the main frame viewport. Its centre is
+        # over the card after pinching about the image, with room to pan upward.
+        point = page.evaluate("[innerWidth/2,innerHeight/2]")
+        drag(page, cdp, point, -75)
+        page.wait_for_timeout(180)
+        after = viewport()
+        pan_trace = page.evaluate("n=>window.__touchTrace.slice(n)", trace_start)
+        moved = abs(after["left"] - before["left"]) > 1 or abs(after["top"] - before["top"]) > 1
+        started = any(event["type"] == "touchstart" and event["inReader"] for event in pan_trace)
+        return dict(checks=dict(nativePinchZoom=pinch["checks"]["nativePinchZoom"],
+                                panStartedOnReader=started, visualViewportMoved=moved,
+                                zoomRetained=after["scale"] > 1.2),
+                    viewportBeforePan=before, viewportAfterPan=after)
+
+    record("native_zoomed_pan_no_turn", card, native_zoomed_pan)
 
     def zoomed_drag():
         # This changes Chromium's own visual viewport, not a JS zoomed flag or

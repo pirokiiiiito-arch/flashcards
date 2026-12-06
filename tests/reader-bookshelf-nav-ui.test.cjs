@@ -254,9 +254,12 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  const current='private-bookshelf-shell-v62-cache-recovery-20261206';
+  const current='private-bookshelf-shell-v63-figure-swipe-20261207';
   assert.ok(activeWorker.includes(current));
-  // Cache leases require the matching v62 reader host, including when only
+  // The figure revision must not be mixed with the earlier v62 shell.
+  fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v62-cache-recovery-20261206'));
+  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/BOOKSHELF_SORT_UI_BYTES_NOT_REVIEWED/);
+  // Cache leases require the matching reader host, including when only
   // the worker's marker is maliciously rolled back to a previous valid name.
   for(const version of [61,60,59,58]){
    fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
