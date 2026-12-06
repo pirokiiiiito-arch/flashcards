@@ -71,5 +71,5 @@ jobs:
           SHELF_CACHE_ROOT: ${{ github.workspace }}/reader/library
           SHELF_BROWSER: webkit
         run: |
-          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_storage_lifecycle.py'
-          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -s tests -p 'test_reader_shelf_large_book_cache_lifecycle.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -f -s tests -p 'test_reader_shelf_storage_lifecycle.py'
+          timeout --signal=ABRT --kill-after=10s 2m python -u -X faulthandler -m unittest discover -v -f -s tests -p 'test_reader_shelf_large_book_cache_lifecycle.py'
