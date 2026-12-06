@@ -1,0 +1,46 @@
+name: Reader figure swipe gestures
+on:
+  push:
+    paths:
+      - 'reader/library/bookmaker-history-figure.js'
+      - 'templates/reader/v2/standard.css'
+      - 'templates/reader/v2/standard.js'
+      - 'tests/test_reader_figure_swipe_browser.py'
+      - 'tests/reader-shelf-bookmaker-history-figure.test.cjs'
+      - '.github/workflows/reader-figure-swipe.yml'
+  pull_request:
+    paths:
+      - 'reader/library/bookmaker-history-figure.js'
+      - 'templates/reader/v2/standard.css'
+      - 'templates/reader/v2/standard.js'
+      - 'tests/test_reader_figure_swipe_browser.py'
+      - 'tests/reader-shelf-bookmaker-history-figure.test.cjs'
+      - '.github/workflows/reader-figure-swipe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reader-figure-swipe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-touch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser automation
+        run: |
+          python -m pip install --disable-pip-version-check playwright
+          if ! command -v google-chrome >/dev/null; then
+            python -m playwright install --with-deps chromium
+          fi
+      - name: Check real browser touch arbitration on figure cards
+        run: python -u tests/test_reader_figure_swipe_browser.py
+      - name: Verify figure layout and gesture regressions
+        run: node --test tests/reader-shelf-bookmaker-history-figure.test.cjs tests/reader-template-v2.test.cjs

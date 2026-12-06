@@ -38,10 +38,11 @@ test('card rules remain synchronized with the published WH1 audited figure geome
 function harness(capacity=20,bitmap,noHistoryStyle=false) {
   const split=s=>[...new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(s)].map(x=>x.segment);
 
-  const ids=new Map(),styledWords=[];
-  function element() {
-    const classes=new Set();
-    return {children:[],dataset:{},attributes:{},setAttribute(name,value){this.attributes[name]=value;},style:{},hidden:false,parentElement:{scrollLeft:0},
+  const ids=new Map(),styledWords=[],listeners=new WeakMap();
+  let clock=10000;
+  function element(tag='div') {
+    const classes=new Set(),handlers=[];
+    const el={tagName:tag.toUpperCase(),children:[],dataset:{},attributes:{},setAttribute(name,value){this.attributes[name]=value;},style:{},hidden:false,parentElement:{scrollLeft:0},
       set textContent(value){
         this.children=[];
         this.textNode={data:value,parentElement:this,
@@ -55,7 +56,9 @@ function harness(capacity=20,bitmap,noHistoryStyle=false) {
       classList:{add:s=>classes.add(s),contains:s=>classes.has(s),toggle:(s,on)=>on?classes.add(s):classes.delete(s)},
       append(...items){for(const item of items){this.children.push(item);item.parentElement=this;}},
       replaceChildren(...items){this.textNode=null;this.children=[];this.append(...items);},
-      querySelector(){return element();},addEventListener(){},
+      querySelector(selector){return element(selector==='img'?'img':'div');},
+      addEventListener(type,fn,options={}){handlers.push({type,fn,capture:typeof options==='boolean'?options:!!options.capture,passive:!!options.passive});},
+      click(){dispatch(this,'click');},
       getBoundingClientRect(){
         if(this.className==='figure-bundle-caption-content') return {left:5,top:5,right:75,bottom:5+split(this.textContent).length*60/capacity};
         if(this.className==='figure-bundle-caption-text') return {left:2,top:2,right:98,bottom:68};
@@ -63,9 +66,36 @@ function harness(capacity=20,bitmap,noHistoryStyle=false) {
         return {left:2,top:2,right:98,bottom:98};
       },clientWidth:96,scrollWidth:96,clientHeight:66,scrollHeight:66
     };
+    listeners.set(el,handlers);
+    return el;
+  }
+  // Deliver capture listeners before descendants and bubble listeners afterwards.
+  // Passive listeners cannot cancel a move, matching the browser contract that
+  // protects native panning. No scrolling or iPhone behaviour is simulated here.
+  function dispatch(target,type,fields={}) {
+    const route=[];
+    for(let node=target;node;node=node.parentElement)route.push(node);
+    let stopped=false,immediate=false,passive=false;
+    const event={type,target,currentTarget:null,cancelable:true,defaultPrevented:false,...fields,
+      preventDefault(){if(this.cancelable&&!passive)this.defaultPrevented=true;},
+      stopPropagation(){stopped=true;},
+      stopImmediatePropagation(){stopped=true;immediate=true;}};
+    function invoke(node,capture){
+      event.currentTarget=node;
+      for(const entry of listeners.get(node)||[]){
+        if(entry.type!==type||entry.capture!==capture)continue;
+        passive=entry.passive;entry.fn(event);passive=false;
+        if(immediate)break;
+      }
+    }
+    for(let i=route.length-1;i>0;i--){invoke(route[i],true);if(stopped)return event;}
+    invoke(target,true);
+    if(!immediate)invoke(target,false);
+    if(!stopped)for(let i=1;i<route.length;i++){invoke(route[i],false);if(stopped)break;}
+    return event;
   }
   const canvas={getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({data:bitmap?.rgba})})};
-  const document={head:element(),body:element(),baseURI:'https://example.test/',createElement:tag=>tag==='canvas'?canvas:element(),
+  const document={head:element(),body:element(),baseURI:'https://example.test/',createElement:tag=>tag==='canvas'?canvas:element(tag),
     createTreeWalker(el){
       const collect=node=>node.textNode?[node.textNode]:node.children.flatMap(collect);
       const nodes=collect(el);let at=0;
@@ -74,9 +104,9 @@ function harness(capacity=20,bitmap,noHistoryStyle=false) {
     createRange:()=>({selectNodeContents(){},getClientRects:()=>[],setStart(n,i){this.node=n;this.first=i;},
       setEnd(n,i){this.last=i;},surroundContents(span){styledWords.push([span.className,this.node.data.slice(this.first,this.last)]);}}),
     getElementById(id){if(noHistoryStyle && id==='bookmaker-history-body')return null;
-      if(!ids.has(id))ids.set(id,element());return ids.get(id);}};
-  const window={addEventListener(){},BookLayout:{caption(el,figure,off,text){el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}};
-  const context={window,document,Intl};
+      if(!ids.has(id)){const el=element();el.id=id;ids.set(id,el);}return ids.get(id);}};
+  const window=Object.assign(element(),{visualViewport:{scale:1},BookLayout:{caption(el,figure,off,text){el.textContent=text;},safeCaptionEnd:(f,off,n)=>n}});
+  const context={window,document,Intl,Date:class extends Date {static now(){return clock;}}};
   if(bitmap){
     context.Image=class {
       constructor(){this.naturalWidth=bitmap.width;this.naturalHeight=bitmap.height;}
@@ -88,8 +118,101 @@ function harness(capacity=20,bitmap,noHistoryStyle=false) {
     window.dispatchEvent=e=>bitmap.updates.push(e.detail);
   }
   vm.runInNewContext(source,context);
-  return {document,split,styledWords,install:window.BookmakerHistoryFigure.install,installCanonical:window.BookmakerHistoryFigure.installCanonical};
+  return {document,window,split,styledWords,dispatch,advance:ms=>{clock+=ms;},install:window.BookmakerHistoryFigure.install,installCanonical:window.BookmakerHistoryFigure.installCanonical};
 }
+
+function figureGestureHarness() {
+  const h=harness(40),{document,split}=h;
+  const main=document.getElementById('reader-main'),stage=document.getElementById('figure-stage');
+  document.body.append(main);main.append(stage);
+  document.getElementById('menu-backdrop').hidden=true;
+  document.getElementById('original-backdrop').hidden=true;
+  const caption='見本の表紙と出版社',figure={id:'synthetic-cover',scan:1,title:'見本',caption,units:split(caption)};
+  const card=h.install({entries:[{kind:'image',id:figure.id,captionRows:[{type:'body',text:caption}]}]},[figure],split,s=>s,()=>{});
+  card.show(card.paginate(0,0)[0]);
+  const shown=stage.children[0],image=shown.children[1].children[0],description=document.getElementById('figure-caption');
+  const turns=[];
+  document.getElementById('next').addEventListener('click',()=>turns.push(1));
+  document.getElementById('prev').addEventListener('click',()=>turns.push(-1));
+  // StandardReader also handles a completed vertical swipe on this same main
+  // element. Count any second delivery so capture/bubble mistakes become visible.
+  let standardEnds=0;
+  main.addEventListener('touchend',()=>{standardEnds++;});
+  const point=(x,y,id=1)=>({identifier:id,clientX:x,clientY:y});
+  const touch=(target,type,points,changed=points)=>h.dispatch(target,type,{touches:points,changedTouches:changed});
+  function swipe(target,from,to){
+    const start=point(...from),end=point(...to);
+    touch(target,'touchstart',[start]);
+    h.advance(60);
+    const move=touch(target,'touchmove',[end]);
+    h.advance(60);
+    const finish=touch(target,'touchend',[],[end]);
+    return {move,finish};
+  }
+  return {...h,main,stage,shown,image,description,turns,point,touch,swipe,standardEnds:()=>standardEnds};
+}
+
+for(const surface of ['image','description']) {
+  test('figure '+surface+' claims both swipe axes during movement and turns exactly once',()=>{
+    const h=figureGestureHarness();
+    for(const [name,from,to,direction] of [
+      ['up',[180,420],[182,250],1],['down',[180,250],[178,420],-1],
+      ['left',[280,320],[100,323],1],['right',[100,320],[280,317],-1]
+    ]) {
+      const before=h.turns.length,{move,finish}=h.swipe(h[surface],from,to);
+      assert.equal(move.defaultPrevented,true,name+' must claim the intended page-turn gesture before touchend');
+      assert.equal(finish.defaultPrevented,true,name+' completes the recognized gesture');
+      assert.deepEqual(h.turns.slice(before),[direction],name+' turns exactly one page');
+      assert.equal(h.standardEnds(),0,'the standard engine must not receive a second completed swipe');
+    }
+  });
+}
+
+test('figure taps and short or diagonal movements do not turn a page',()=>{
+  const h=figureGestureHarness();
+  for(const [from,to] of [ [[180,320],[180,320]],[[180,320],[180,332]],[[180,320],[192,320]],[[180,320],[250,390]] ]){
+    const {move,finish}=h.swipe(h.description,from,to);
+    assert.equal(move.defaultPrevented,false);
+    assert.equal(finish.defaultPrevented,false);
+  }
+  assert.deepEqual(h.turns,[]);
+});
+
+test('figure pinch, zoom and cancellation never turn, and the next fresh swipe works',()=>{
+  const h=figureGestureHarness(),target=h.image;
+  const first=h.point(180,420),second=h.point(240,420,2),end=h.point(180,220);
+  h.touch(target,'touchstart',[first]);
+  assert.equal(h.touch(target,'touchstart',[first,second],[second]).defaultPrevented,false);
+  assert.equal(h.touch(target,'touchmove',[end,second]).defaultPrevented,false);
+  h.touch(target,'touchend',[end],[second]);
+  h.touch(target,'touchend',[],[end]);
+  assert.deepEqual(h.turns,[],'the remaining pinch finger cannot become a page-turn swipe');
+  h.window.visualViewport.scale=2;documentZoom(true);
+  assert.equal(h.swipe(target,[180,420],[180,220]).move.defaultPrevented,false);
+  assert.deepEqual(h.turns,[],'native panning at browser zoom stays available');
+  h.window.visualViewport.scale=1;documentZoom(false);
+  h.touch(target,'touchstart',[first]);h.touch(target,'touchcancel',[],[first]);
+  h.touch(target,'touchend',[],[end]);
+  assert.deepEqual(h.turns,[],'cancelled gesture does not complete later');
+  h.swipe(target,[180,420],[180,220]);
+  assert.deepEqual(h.turns,[1],'a fresh one-finger gesture recovers');
+  function documentZoom(on){h.document.body.classList.toggle('zoomed',on);}
+});
+
+test('figure handler leaves original-only pages and open overlays to their existing controls',()=>{
+  const h=figureGestureHarness();
+  for(const blocker of ['original-only','menu','original']){
+    if(blocker==='original-only')h.shown.classList.add('bookmaker-original-only');
+    else h.document.getElementById(blocker+'-backdrop').hidden=false;
+    const {move,finish}=h.swipe(h.image,[180,420],[180,220]);
+    assert.equal(move.defaultPrevented,false,blocker);
+    assert.equal(finish.defaultPrevented,false,blocker);
+    assert.deepEqual(h.turns,[],blocker);
+    h.shown.classList.toggle('bookmaker-original-only',false);
+    h.document.getElementById('menu-backdrop').hidden=true;
+    h.document.getElementById('original-backdrop').hidden=true;
+  }
+});
 
 test('promoted title points, Unicode graphemes and the terminal image point remain addressable',()=>{
   const {document,split,install}=harness();
