@@ -57,7 +57,7 @@ async function browserChecks(id) {
   }
   async function openDB(name, setup) {
     return new Promise((resolve,reject) => {
-      const req = indexedDB.open(name, 1);
+      const req = indexedDB.open(name);
       req.onupgradeneeded = () => setup?.(req.result);
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -78,7 +78,7 @@ async function browserChecks(id) {
     } finally { db.close(); }
   }
   async function readyEdition() {
-    const db = await openDB('private-bookshelf-large-reader-v1');
+    const db = await openDB('private-bookshelf-large-reader-v2');
     try {
       const req = db.transaction('books').objectStore('books').get(id);
       return await new Promise((resolve,reject) => {

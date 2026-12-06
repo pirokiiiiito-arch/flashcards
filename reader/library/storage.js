@@ -2,7 +2,7 @@
 'use strict';
 const LibraryDB = (() => {
   const DB = 'private-bookshelf-v1';
-  const VERSION = 1;
+  const VERSION = 2;
   const rulesURL = new URL('./shelf-registration.mjs', document.currentScript.src).href;
   const draftsURL = new URL('./ocr-draft.mjs', rulesURL).href;
   const admittedReads = new WeakMap();
@@ -65,35 +65,55 @@ const LibraryDB = (() => {
   }
   const CHUNK = 4 * 1024 * 1024;
   const SAFE_ID = /^[a-zA-Z0-9_-]{1,90}$/;
+  const GUARD_PREFIX = DB + '-writer-';
+  const STORES = ['books', 'chunks', 'stages'];
   function checkId(id) { if (!SAFE_ID.test(id)) throw new Error('書籍IDが不正です'); return id; }
   function open() { return new Promise((resolve, reject) => {
     const r = indexedDB.open(DB, VERSION);
-    r.onupgradeneeded = () => {
+    let rejected = false;
+    r.onupgradeneeded = event => {
       const db = r.result;
       if (!db.objectStoreNames.contains('books')) db.createObjectStore('books');
       if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks');
+      if (!db.objectStoreNames.contains('stages')) db.createObjectStore('stages').createIndex('guard', 'guard', {unique: true});
+      if (event.oldVersion && event.oldVersion < 2) {
+        // An upgrade cannot run while any v1 writer still holds its connection.
+        // Retain every committed generation and reclaim only unreferenced keys.
+        const tx = r.transaction, books = tx.objectStore('books').getAll();
+        books.onsuccess = () => {
+          const kept = new Set(books.result.map(book => book.id + '|' + book.generation));
+          const chunks = tx.objectStore('chunks'), scan = chunks.openKeyCursor();
+          scan.onsuccess = () => {
+            const cursor = scan.result;
+            if (!cursor) return;
+            const match = typeof cursor.key === 'string' && cursor.key.match(/^([a-zA-Z0-9_-]{1,90})\|([^|]+)\|[0-9]{6}$/);
+            if (match && !kept.has(match[1] + '|' + match[2])) chunks.delete(cursor.key);
+            cursor.continue();
+          };
+        };
+      }
     };
-    r.onsuccess = () => resolve(r.result);
+    r.onsuccess = () => {
+      if (rejected) { r.result.close(); return; }
+      r.result.onversionchange = () => r.result.close();
+      resolve(r.result);
+    };
     r.onerror = () => reject(r.error || new Error('端末の保存領域を開けません'));
-    r.onblocked = () => reject(new Error('同じ本棚を開いている別のタブを閉じてください'));
+    r.onblocked = () => {
+      rejected = true;
+      reject(new Error('同じ本棚を開いている別のタブを閉じてください'));
+    };
   }); }
   async function storeGet(db, store, key) { return new Promise((resolve, reject) => {
     const req = db.transaction(store, 'readonly').objectStore(store).get(key);
     req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => reject(req.error);
   }); }
-  async function storePut(db, store, key, value) { return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('端末保存に失敗しました'));
-  }); }
   function chunkKey(id, generation, index) {
     return `${checkId(id)}|${generation}|${String(index).padStart(6, '0')}`;
   }
   async function getMeta(id) { const db = await open(); try { return await storeGet(db, 'books', checkId(id)); } finally { db.close(); } }
-  async function listMeta() { const db = await open(); try { return await new Promise((resolve, reject) => {
+  async function listMeta() { await collectGarbage(); const db = await open(); try { return await new Promise((resolve, reject) => {
     const r = db.transaction('books', 'readonly').objectStore('books').getAll();
     r.onsuccess = () => resolve(r.result || []); r.onerror = () => reject(r.error);
   }); } finally { db.close(); } }
@@ -257,87 +277,267 @@ const LibraryDB = (() => {
     }
     return view(0, meta.size, 'application/zip');
   }
+  const stageKey = stage => checkId(stage.id) + '|' + stage.generation;
+  const validGuard = name => typeof name === 'string' && name.startsWith(GUARD_PREFIX) && /^g[0-9a-f]{32}$/.test(name.slice(GUARD_PREFIX.length));
+  const validStage = stage => stage && SAFE_ID.test(stage.id) && /^g[0-9a-f]{32}$/.test(stage.generation) && stage.guard === GUARD_PREFIX + stage.generation;
+  const endedWriter = () => new Error('保存処理は終了しています。書籍をもう一度保存してください');
+
+  function transaction(db, stores, work, settled = null) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, 'readwrite');
+      let value, failure;
+      const fail = error => { failure = error; try { tx.abort(); } catch (_) {} };
+      const on = (request, action) => {
+        request.onsuccess = () => { try { action(request.result); } catch (error) { fail(error); } };
+      };
+      tx.oncomplete = () => { settled?.(true); resolve(value); };
+      // Wait for the abort event so rollback is finished before the caller retries.
+      tx.onabort = () => { settled?.(false); reject(failure || tx.error || new Error('端末保存に失敗しました')); };
+      try { work(tx, on, result => { value = result; }); } catch (error) { fail(error); }
+    });
+  }
+
+  async function writerGuard() {
+    const random = crypto.getRandomValues(new Uint8Array(16));
+    const generation = 'g' + Array.from(random, n => n.toString(16).padStart(2, '0')).join('');
+    const name = GUARD_PREFIX + generation;
+    const connection = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      let fresh = false;
+      request.onupgradeneeded = () => { fresh = true; request.result.createObjectStore('owner'); };
+      request.onsuccess = () => {
+        if (!fresh) { request.result.close(); reject(new Error('保存処理の識別子が重複しました')); return; }
+        resolve(request.result);
+      };
+      request.onerror = () => reject(request.error || new Error('保存処理を開始できません'));
+    });
+    let alive = true;
+    connection.onclose = () => { alive = false; };
+    // A frozen/background tab remains protected without timers or heartbeats.
+    // Every writer uses a new name; a blocked delete never delays a new writer.
+    connection.onversionchange = () => {};
+    return {name, generation,
+      assert() {
+        if (!alive) throw endedWriter();
+        // Detect a forced close even before its asynchronous close event arrives.
+        try { connection.transaction('owner', 'readonly'); } catch (_) { alive = false; throw endedWriter(); }
+      },
+      close() { alive = false; connection.close(); }
+    };
+  }
+
+  async function reclaimGuard(name) {
+    const db = await open();
+    try {
+      return await transaction(db, STORES, (tx, on, result) => {
+        const stages = tx.objectStore('stages');
+        result(0);
+        on(stages.index('guard').get(name), stage => {
+          if (!validStage(stage) || stage.guard !== name) return;
+          on(tx.objectStore('books').get(stage.id), current => {
+            // A blocked delete can succeed long after the original GC pass.
+            // Recheck the latest committed generation inside this transaction.
+            if (current?.generation !== stage.generation)
+              tx.objectStore('chunks').delete(generationRange(stage.id, stage.generation));
+            stages.delete(stageKey(stage));
+            result(1);
+          });
+        });
+      });
+    } finally { db.close(); }
+  }
+
+  const guardProbes = new Map();
+  function probeGuard(name, waitForCleanup = false) {
+    let probe = guardProbes.get(name);
+    if (!probe) {
+      let report, finish;
+      probe = {observed:new Promise(resolve => { report = resolve; }),
+               completed:new Promise(resolve => { finish = resolve; })};
+      guardProbes.set(name, probe);
+      // This timeout releases only the collector, never the writer or its bytes.
+      // deleteDatabase cannot succeed until every guard connection has closed.
+      const timer = setTimeout(() => report(null), 250);
+      const done = result => {
+        clearTimeout(timer); guardProbes.delete(name); report(result); finish(result);
+      };
+      try {
+        const request = indexedDB.deleteDatabase(name);
+        request.onblocked = () => { clearTimeout(timer); report(null); };
+        request.onerror = () => done(null);
+        request.onsuccess = () => {
+          clearTimeout(timer);
+          reclaimGuard(name).then(done, () => done(null));
+        };
+      } catch (_) { done(null); }
+    }
+    return waitForCleanup ? probe.completed : probe.observed;
+  }
+
+  let collection;
+  function collectGarbage() {
+    if (collection) return collection;
+    collection = (async () => {
+      const db = await open();
+      let stages;
+      try {
+        stages = await new Promise((resolve, reject) => {
+          const request = db.transaction('stages', 'readonly').objectStore('stages').getAll();
+          request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+        });
+      } finally { db.close(); }
+      const names = new Set(stages.filter(validStage).map(stage => stage.guard));
+      // Also remove empty guards left by termination before a stage was recorded.
+      if (indexedDB.databases) {
+        try { for (const item of await indexedDB.databases()) if (validGuard(item.name)) names.add(item.name); } catch (_) {}
+      }
+      const results = await Promise.all(Array.from(names, name => probeGuard(name)));
+      return {checked: names.size, reclaimed: results.reduce((sum, n) => sum + (n || 0), 0), pending: results.filter(n => n === null).length};
+    })().finally(() => { collection = null; });
+    return collection;
+  }
+
+  function checkStage(current, stage, count, size) {
+    if (!validStage(current) || current.guard !== stage.guard || current.state !== 'writing' || current.count !== count || current.size !== size)
+      throw endedWriter();
+  }
+
   async function newWriter(book) {
     checkId(book.id);
-    const db = await open();
-    const original = await storeGet(db, 'books', book.id);
-    const generation = `g${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    let count = 0, total = 0, active = true;
-    const chunkEnds = [];
-    return {
-      async write(blob) {
-        if (!active) throw new Error('保存処理は終了しています');
-        if (!(blob instanceof Blob) || blob.size < 1 || blob.size > CHUNK) throw new Error('チャンクのサイズが不正です');
-        await storePut(db, 'chunks', chunkKey(book.id, generation, count), blob);
-        count++; total += blob.size; chunkEnds.push(total);
-      },
-      async commit(expectedSize = null, validate = null) {
-        if (!active) throw new Error('保存処理は終了しています');
-        if (!count || (expectedSize != null && total !== expectedSize)) throw new Error('書籍の保存サイズが一致しません');
-        const meta = {id:book.id, title:String(book.title||book.id), subtitle:String(book.subtitle||''), scans:Number(book.scans)||null,
-          generation, count, size:total, date:Date.now(), format:'unified-zip-v1'};
-        if (meta.size > LARGE_ARCHIVE) meta.chunkEnds = chunkEnds;
-        const blob = meta.chunkEnds ? await largeArchive(db, meta) :
-          await generationBlob(db.transaction('chunks','readonly').objectStore('chunks'),meta);
-        const admission=await authorizeFile(book,blob);
-        if(validate)await validate(blob);
-        meta.registrationRoot=admission.chunkRoot;
-        if(admission.channel==='auto-ocr'){
-          const source=book.draftV1?book:admission.draftBook;
-          meta.draftBook={id:source.id,title:source.title,status:source.status,subtitle:source.subtitle,
-            scans:source.scans,totalBytes:source.totalBytes,format:source.format,
-            parts:source.parts.map(p=>({id:p.id,size:p.size})),draftV1:source.draftV1};
-          meta.title=source.title;meta.subtitle=source.subtitle;meta.scans=source.scans;
-        }
-        await new Promise((resolve,reject)=>{
-          const tx=db.transaction(['books','chunks'],'readwrite'),books=tx.objectStore('books'),old=books.get(book.id);
-          old.onsuccess=()=>{
-            if(old.result?.generation!==original?.generation && old.result?.registrationRoot!==meta.registrationRoot) { tx.abort(); return; }
-            books.put(meta,book.id);
-            if(old.result?.generation && old.result.generation!==generation)
-              tx.objectStore('chunks').delete(generationRange(book.id,old.result.generation));
-          };
-          tx.oncomplete=()=>resolve();
-          tx.onabort=tx.onerror=()=>reject(tx.error||new Error('修正版を保存できません'));
+    await collectGarbage();
+    const guard = await writerGuard();
+    const generation = guard.generation;
+    const stage = {id:book.id, generation, guard:guard.name, state:'writing', count:0, size:0, created:Date.now()};
+    let db, original;
+    try {
+      db = await open(); guard.assert();
+      original = await transaction(db, STORES, (tx, on, result) => {
+        on(tx.objectStore('books').get(book.id), saved => {
+          tx.objectStore('stages').add(stage, stageKey(stage)); result(saved);
         });
-        active=false;db.close();
-        return meta;
+      });
+      guard.assert();
+    } catch (error) {
+      db?.close(); guard.close(); await probeGuard(guard.name, true); throw error;
+    }
+    let count = 0, total = 0, active = true, closing = false, abortRequested = false, queue = Promise.resolve();
+    let commitTransaction = null;
+    const chunkEnds = [];
+    const serial = work => { const task = queue.then(work); queue = task.catch(() => {}); return task; };
+    const check = () => { if (!active || abortRequested) throw endedWriter(); guard.assert(); };
+    return {
+      write(blob) {
+        if (closing) return Promise.reject(endedWriter());
+        return serial(async () => {
+          check();
+          if (!(blob instanceof Blob) || blob.size < 1 || blob.size > CHUNK) throw new Error('チャンクのサイズが不正です');
+          await transaction(db, ['stages', 'chunks'], (tx, on) => {
+            on(tx.objectStore('stages').get(stageKey(stage)), current => {
+              check();
+              checkStage(current, stage, count, total);
+              tx.objectStore('chunks').add(blob, chunkKey(book.id, generation, count));
+              tx.objectStore('stages').put({...current, count:count + 1, size:total + blob.size}, stageKey(stage));
+            });
+          });
+          count++; total += blob.size; chunkEnds.push(total);
+        });
       },
-      async abort() {
-        if (!active) return;
-        active = false; db.close();
-        try { await deleteGeneration(book.id, generation); } catch (_) {}
+      commit(expectedSize = null, validate = null) {
+        if (closing) return Promise.reject(endedWriter());
+        closing = true;
+        return serial(async () => {
+          try {
+            check();
+            if (!count || (expectedSize != null && total !== expectedSize)) throw new Error('書籍の保存サイズが一致しません');
+            const meta = {id:book.id, title:String(book.title||book.id), subtitle:String(book.subtitle||''), scans:Number(book.scans)||null,
+              generation, count, size:total, date:Date.now(), format:'unified-zip-v1'};
+            if (meta.size > LARGE_ARCHIVE) meta.chunkEnds = chunkEnds;
+            const blob = meta.chunkEnds ? await largeArchive(db, meta) :
+              await generationBlob(db.transaction('chunks','readonly').objectStore('chunks'),meta);
+            const admission = await authorizeFile(book, blob);
+            if (validate) await validate(blob);
+            check();
+            meta.registrationRoot = admission.chunkRoot;
+            if (admission.channel === 'auto-ocr') {
+              const source = book.draftV1 ? book : admission.draftBook;
+              meta.draftBook = {id:source.id,title:source.title,status:source.status,subtitle:source.subtitle,
+                scans:source.scans,totalBytes:source.totalBytes,format:source.format,
+                parts:source.parts.map(p=>({id:p.id,size:p.size})),draftV1:source.draftV1};
+              meta.title=source.title;meta.subtitle=source.subtitle;meta.scans=source.scans;
+            }
+            await transaction(db, STORES, (tx, on) => {
+              commitTransaction = tx;
+              on(tx.objectStore('stages').get(stageKey(stage)), current => {
+                check();
+                checkStage(current, stage, count, total);
+                const books = tx.objectStore('books');
+                on(books.get(book.id), old => {
+                  check();
+                  if (old?.generation !== original?.generation && old?.registrationRoot !== meta.registrationRoot)
+                    throw new Error('修正版を保存できません。別のタブで書籍が更新されました');
+                  books.put(meta, book.id);
+                  if (old?.generation && old.generation !== generation)
+                    tx.objectStore('chunks').delete(generationRange(book.id, old.generation));
+                  tx.objectStore('stages').delete(stageKey(stage));
+                });
+              });
+            }, committed => {
+              commitTransaction = null;
+              // IDB complete is the publication boundary, before any later abort.
+              if (committed) active = false;
+            });
+            db.close(); guard.close(); await probeGuard(guard.name, true);
+            return meta;
+          } finally { if (active) closing = false; }
+        });
+      },
+      abort() {
+        if (active) {
+          abortRequested = true;
+          closing = true;
+          // Request success is not transaction completion. Roll back even when
+          // books.put succeeded but the final atomic transaction is still live.
+          try { commitTransaction?.abort(); } catch (_) { /* Already finished; its event settles the result. */ }
+        }
+        return serial(async () => {
+          if (!active) return;
+          active = false; db.close(); guard.close();
+          // The persistent stage still makes this recoverable if cleanup fails.
+          await probeGuard(guard.name, true);
+        });
       },
       get size() { return total; }, get chunks() { return count; }
     };
-  }
-  async function deleteGeneration(id, generation) {
-    const db = await open();
-    try { await new Promise((resolve,reject) => {
-      const tx=db.transaction(['books','chunks'],'readwrite'),current=tx.objectStore('books').get(checkId(id));
-      current.onsuccess=()=>{
-        if(current.result?.generation!==generation)tx.objectStore('chunks').delete(generationRange(id,generation));
-      };
-      tx.oncomplete=()=>resolve(); tx.onerror=()=>reject(tx.error); tx.onabort=()=>reject(tx.error);
-    }); } finally { db.close(); }
   }
   async function removeBook(id) {
     checkId(id);
     if (!globalThis.LargeBookCache) await import(new URL('./large-book-cache.js', rulesURL).href);
     await globalThis.LargeBookCache.remove(id);
-    const db=await open();
-    try { return await new Promise((resolve,reject) => {
-      const tx=db.transaction(['books','chunks'],'readwrite'),books=tx.objectStore('books'),old=books.get(id);
-      old.onsuccess=()=>{
-        if(!old.result)return;
-        books.delete(id);
-        tx.objectStore('chunks').delete(generationRange(id,old.result.generation));
-      };
-      tx.oncomplete=()=>resolve(Boolean(old.result));
-      tx.onabort=tx.onerror=()=>reject(tx.error||new Error('書籍を端末から削除できません'));
-    }); } finally { db.close(); }
+    const db = await open();
+    let removed;
+    try {
+      removed = await transaction(db, STORES, (tx, on, result) => {
+        const books = tx.objectStore('books'), stages = tx.objectStore('stages');
+        on(books.get(id), old => {
+          result(Boolean(old)); books.delete(id);
+          if (old?.generation) tx.objectStore('chunks').delete(generationRange(id, old.generation));
+        });
+        const prefix = id + '|';
+        on(stages.getAll(IDBKeyRange.bound(prefix, prefix + '\uffff')), pending => {
+          for (const stage of pending) {
+            if (!validStage(stage) || stage.id !== id) continue;
+            // Fence even a suspended writer. It cannot recreate the deleted book.
+            stages.put({...stage, state:'cancelled'}, stageKey(stage));
+            tx.objectStore('chunks').delete(generationRange(id, stage.generation));
+          }
+        });
+      });
+    } finally { db.close(); }
+    await collectGarbage();
+    return removed;
   }
   async function readBlob(id) {
+    await collectGarbage();
     const db=await open();
     try{
       return await new Promise((resolve,reject)=>{
@@ -415,5 +615,5 @@ const LibraryDB = (() => {
     const legacy=await legacyWh1();if(legacy){await authorizeFile({id},legacy.blob);admittedReads.set(legacy.blob,id);}
     return legacy;
   }
-  return {CHUNK,authorizeFile,catalogFilter,savedEditionState,isRegisteredRead:(id,blob)=>admittedReads.get(blob)===id,getMeta,listMeta,newWriter,readBlob,findBlob,legacyWh1,hasBook,removeBook,saveBlob};
+  return {CHUNK,authorizeFile,catalogFilter,savedEditionState,isRegisteredRead:(id,blob)=>admittedReads.get(blob)===id,getMeta,listMeta,newWriter,readBlob,findBlob,legacyWh1,hasBook,removeBook,saveBlob,collectGarbage};
 })();

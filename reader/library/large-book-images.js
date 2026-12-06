@@ -1,11 +1,12 @@
 /* Local image sources for BookMaker's reader and its service worker. */
 'use strict';
 globalThis.LargeBookImages = (() => {
-  const protocol = 'private-reader-images-v1';
+  const protocol = 'private-reader-images-v2';
   const route = '__local_reader_images__/';
   const bookIdPattern = /^[A-Za-z0-9_-]{1,90}$/;
   const shaPattern = /^[a-f0-9]{64}$/;
   const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const sessions = new Map();
 
   function url(bookId, sha, index) {
     if (!bookIdPattern.test(bookId) || !shaPattern.test(sha) || !Number.isSafeInteger(index) || index < 0) {
@@ -37,39 +38,72 @@ globalThis.LargeBookImages = (() => {
     });
   }
 
-  async function displayMarkup(markup, bookId, sha) {
-    const tag = '<script type="application/json" id="bookdata">';
-    const start = markup.indexOf(tag) + tag.length;
-    const end = markup.indexOf('</script>', start);
-    if (start < tag.length || end < start) throw Error('書籍の画像一覧を読み込めません');
-    const data = markup.slice(start, end);
-    const source = /"src":"x-reader-image:(0|[1-9]\d*)"/g;
-    if (!source.test(data)) return markup;
-    url(bookId, sha, 0);
-    const base = await workerBase();
-    if (base) {
-      return markup.slice(0, start) + data.replace(source, (_, n) =>
-        '"src":"' + base + bookId + '/' + sha + '/' + n + '"') + markup.slice(end);
+  async function displayMarkup(markup, bookId, sha, reader = null) {
+    let lease = reader;
+    try {
+      const tag = '<script type="application/json" id="bookdata">';
+      const start = markup.indexOf(tag) + tag.length;
+      const end = markup.indexOf('</script>', start);
+      if (start < tag.length || end < start) throw Error('書籍の画像一覧を読み込めません');
+      const data = markup.slice(start, end);
+      const source = /"src":"x-reader-image:(0|[1-9]\d*)"/g;
+      if (!source.test(data)) { await lease?.release(); return markup; }
+      url(bookId, sha, 0);
+      lease ||= await LargeBookCache.retain(bookId, sha);
+      if (lease.id !== bookId || lease.sha !== sha) throw Error('読書画像の版が一致しません');
+      const base = await workerBase();
+      sessions.set(lease.token, lease);
+      // document.open() removes the old document's listeners. Rebind the reader
+      // lease in the new document for BOTH worker URLs and blob-backed images.
+      const bridge = '<script>LargeBookImages.mount(' + JSON.stringify(bookId) + ',' + JSON.stringify(sha) +
+        ',' + JSON.stringify(lease.token) + ',' + Boolean(base) + ')</script>';
+      const body = base ? data.replace(source, (_, n) =>
+        '"src":"' + base + bookId + '/' + sha + '/' + n + '"') : data;
+      return markup.slice(0, start - tag.length) + bridge + tag + body + markup.slice(end);
+    } catch (error) {
+      if (lease) {
+        sessions.delete(lease.token);
+        try { await lease.release(); } catch (_) { /* Preserve the original display error. */ }
+      }
+      throw error;
     }
-    // Install in the book's new document, before its engine reads the src fields.
-    // Saved HTML and its image identifiers remain independent of this session.
-    const beforeTag = start - tag.length;
-    const bridge = '<script>LargeBookImages.mount(' + JSON.stringify(bookId) + ',' + JSON.stringify(sha) + ')</script>';
-    return markup.slice(0, beforeTag) + bridge + markup.slice(beforeTag);
   }
 
   // BookMaker preloads a detached Image, waits for load/decode, then swaps it
   // into the page. Its originals view also changes src on a persistent <img>.
   // Only the book's private identifiers need an asynchronous IndexedDB lookup.
   let unmount;
-  function mount(bookId, sha) {
+  function mount(bookId, sha, token = null, native = false) {
     url(bookId, sha, 0);
+    const lease = token ? sessions.get(token) : null;
+    if (token && (!lease || lease.id !== bookId || lease.sha !== sha)) throw Error('読書セッションが見つかりません');
     unmount?.();
+    const holding = lease ? Promise.resolve(lease) : LargeBookCache.retain(bookId, sha);
+    let active = true;
+    holding.then(reader => {
+      if (active) reader.bindLifecycle(); else reader.release().catch(() => {});
+    }).catch(() => {});
+    const imageAt = index => lease ? lease.getImage(index) : holding.then(reader => reader.getImage(index));
+    function releaseReader() {
+      if (!active) return false;
+      active = false;
+      if (token) sessions.delete(token);
+      holding.then(reader => reader.release()).catch(() => {});
+      return true;
+    }
+    if (native) {
+      const leave = event => { if (!event.persisted) cleanup(); };
+      function cleanup() {
+        if (!releaseReader()) return;
+        globalThis.removeEventListener('pagehide', leave); unmount = null;
+      }
+      globalThis.addEventListener('pagehide', leave); unmount = cleanup;
+      return;
+    }
     const proto = HTMLImageElement.prototype;
     const source = Object.getOwnPropertyDescriptor(proto, 'src');
     const decode = proto.decode, remove = proto.removeAttribute, set = proto.setAttribute;
     const pending = new WeakMap(), live = new Set(), recent = new Set();
-    let active = true;
 
     function release(state) {
       state.detach?.();
@@ -93,7 +127,7 @@ globalThis.LargeBookImages = (() => {
       const image = this, state = {index};
       pending.set(image, state);
       state.ready = (async () => {
-        const blob = await LargeBookCache.getImage(bookId, sha, index);
+        const blob = await imageAt(index);
         if (!active || pending.get(image) !== state) return;
         if (!blob || !imageTypes.has(blob.type)) throw Error('端末に保存した原本画像を読み込めません');
         state.href = URL.createObjectURL(blob);
@@ -143,8 +177,7 @@ globalThis.LargeBookImages = (() => {
     };
     function leave(event) { if (!event.persisted) cleanup(); }
     function cleanup() {
-      if (!active) return;
-      active = false;
+      if (!releaseReader()) return;
       for (const state of live) release(state);
       Object.defineProperty(proto, 'src', source);
       if (decode) proto.decode = decode;

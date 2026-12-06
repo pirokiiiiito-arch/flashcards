@@ -43,7 +43,7 @@ class LargeBookCache(unittest.TestCase):
     @staticmethod
     def exercise():
         return r"""async () => {
-          const cache=LargeBookCache, a='a'.repeat(64), b='b'.repeat(64), id='demo';
+          const cache=LargeBookCache, a='a'.repeat(64), b='b'.repeat(64), c='c'.repeat(64), id='demo';
           function expect(v,why){ if (!v) throw Error(why); }
           const image = body => new Blob([body],{type:'image/jpeg'});
           const markup = label => '<main>'+label+'</main>';
@@ -52,7 +52,7 @@ class LargeBookCache(unittest.TestCase):
             return markup(label);
           };
           const db=await new Promise((ok,no)=>{
-            const r=indexedDB.open('private-bookshelf-large-reader-v1');
+            const r=indexedDB.open('private-bookshelf-large-reader-v2');
             r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error);
           });
           const mutate = (name, fn) => new Promise((ok,no)=>{
@@ -82,7 +82,7 @@ class LargeBookCache(unittest.TestCase):
             runs++; return fixture('new')(write);
           })));
           expect(runs===1 && results.every(x=>x.markup===markup('new')),'parallel prepare');
-          expect(await cache.getImage(id,a,1)===null && await count()===4,'previous edition left behind');
+          expect(await (await first.getImage(1)).text()==='first2' && await count()===6,'active previous edition lost');
 
           // Corruption in compact markup or loss of an image triggers a rebuild.
           const ready=await getReady();
@@ -95,11 +95,11 @@ class LargeBookCache(unittest.TestCase):
           // Removing a book invalidates a running writer even before it finishes.
           let unblock, staged;
           const reached=new Promise(r=>{staged=r}), resume=new Promise(r=>{unblock=r});
-          const pending=prep(a,async write=>{
+          const pending=prep(c,async write=>{
             await write(0,image('one')); staged(); await resume; await write(1,image('two')); return markup('deleted');
           }).then(()=>false,()=>true);
           await reached;
-          const queued=prep(a,fixture('queued')).then(()=>false,()=>true);
+          const queued=prep(c,fixture('queued')).then(()=>false,()=>true);
           while (!(await navigator.locks.query()).pending.length) await new Promise(done=>setTimeout(done,5));
           await cache.remove(id); unblock();
           expect(await pending && await queued && await count()===2,'removed book resurrected');

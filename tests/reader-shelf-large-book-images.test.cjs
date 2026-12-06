@@ -34,6 +34,12 @@ function setup() {
       reads.push([book, version, index]);
       return new Blob([index ? 'cropped figure' : 'full scan'], {type:index ? 'image/png' : 'image/jpeg'});
     }}};
+  let sessionNumber = 0;
+  env.LargeBookCache.retain = async (book, version) => ({
+    id:book, sha:version, token:'fixture-reader-' + (++sessionNumber),
+    getImage:index=>env.LargeBookCache.getImage(book, version, index),
+    bindLifecycle() {}, async release() {}
+  });
   vm.runInNewContext(script, env);
   return {api:env.LargeBookImages, env, reads, handles, revoked};
 }
@@ -114,6 +120,8 @@ test('an obsolete local read cannot replace a newer source or resurrect a cleare
   img.src=api.url(id,sha,0);
   const originalDecode = img.decode();
   img.src=api.url(id,sha,1);
+  await Promise.resolve();
+  assert.equal(pending.length,2);
   pending[1](new Blob(['second'],{type:'image/png'}));
   await img.decode();
   pending[0](new Blob(['first'],{type:'image/png'}));
@@ -123,6 +131,7 @@ test('an obsolete local read cannot replace a newer source or resurrect a cleare
   img.src=api.url(id,sha,2);
   const cleared = img.decode();
   img.removeAttribute('src');
+  await Promise.resolve();
   pending[2](new Blob(['third'],{type:'image/jpeg'}));
   await assert.rejects(cleared,/source changed/);
   assert.equal(img.src,'');

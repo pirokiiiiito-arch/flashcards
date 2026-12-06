@@ -254,20 +254,25 @@ test('bookshelf editing admits one exact set of four UI assets and rejects mixed
   }
   const worker=path.join(temp,'reader/library/sw.js');
   const activeWorker=fs.readFileSync(worker,'utf8');
-  const current='private-bookshelf-shell-v61-whole-book-ocr-20261201';
+  const current='private-bookshelf-shell-v62-cache-recovery-20261206';
   assert.ok(activeWorker.includes(current));
-  fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v60-whole-book-ocr-20261201'));
-  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED/);
-  // The former V59 worker admits only its original heading stylesheet and binder.
-  fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v59-whole-book-ocr-20261201'));
-  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED/);
-  // V58 and its preceding releases also require their matching reading hosts.
-  fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v58-whole-book-ocr-20261201'));
-  assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
+  // Cache leases require the matching v62 reader host, including when only
+  // the worker's marker is maliciously rolled back to a previous valid name.
+  for(const version of [61,60,59,58]){
+   fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
+   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
+  }
   // Earlier shells require their own approved reading hosts.
   for(const version of [57,56,55,54,53,52,51,50,49,47]){
    fs.writeFileSync(worker,activeWorker.replace(current,'private-bookshelf-shell-v'+version+'-whole-book-ocr-20261201'));
    assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/SHARED_SHELF_UI_BYTES_NOT_REVIEWED/);
+  }
+  fs.writeFileSync(worker,activeWorker);
+  for(const name of ['storage.js','large-book-cache.js','large-book-images.js']){
+   const target=path.join(temp,'reader/library',name), original=fs.readFileSync(target);
+   fs.appendFileSync(target,'\n/* unreviewed lifecycle mutation */');
+   assert.throws(()=>gate.admittedBookshelfNavUI(temp,policy),/REGISTRATION_FILE_CHANGED/,name);
+   fs.writeFileSync(target,original);
   }
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });

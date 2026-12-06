@@ -388,7 +388,8 @@ function admittedBookshelfNavUI(root,policy){
  // Each shell revision admits one exact combination of reader, cache and
  // caption runtime. An older review may still verify its own original host.
  const shelfWorker=fs.readFileSync(safe(root,'reader/library/sw.js'),'utf8');
- const printLayout=shelfWorker.includes("const CACHE='private-bookshelf-shell-v61-whole-book-ocr-20261201';");
+ const cacheRecovery=shelfWorker.includes("const CACHE='private-bookshelf-shell-v62-cache-recovery-20261206';");
+ const printLayout=cacheRecovery||shelfWorker.includes("const CACHE='private-bookshelf-shell-v61-whole-book-ocr-20261201';");
  const markedHeadingSizes=printLayout||shelfWorker.includes("const CACHE='private-bookshelf-shell-v60-whole-book-ocr-20261201';");
  const sourceCheckedParagraphs=markedHeadingSizes||shelfWorker.includes("const CACHE='private-bookshelf-shell-v59-whole-book-ocr-20261201';");
  const sharedFigureLegends=sourceCheckedParagraphs||shelfWorker.includes("const CACHE='private-bookshelf-shell-v58-whole-book-ocr-20261201';");
@@ -427,7 +428,7 @@ function admittedBookshelfNavUI(root,policy){
  const savedEditionFit=editorialFit||shelfWorker.includes("const CACHE='private-bookshelf-shell-v33-saved-edition-20261124';");
  const textCoversFit=savedEditionFit||shelfWorker.includes("const CACHE='private-bookshelf-shell-v32-textcovers-20261123';");
  const captionFit=textCoversFit||shelfWorker.includes("const CACHE='private-bookshelf-shell-v31-registration-20261122';");
- const savedEditionHost=sourceCheckedParagraphs?'8befc824182e292c9e3d95a2861834aabdb3cb9e':sharedFigureLegends?legacy.SHARED_FIGURE_HOST_BLOB:reviewedFlow?legacy.HISTORY_TEXT_HOST_BLOB:reviewedBody?legacy.HISTORY_BODY_HOST_BLOB:figureCaptions?legacy.FIGURE_CAPTION_HOST_BLOB:deferredLayout?legacy.DEFERRED_LAYOUT_HOST_BLOB:chunkedArchive?legacy.CHUNKED_ARCHIVE_HOST_BLOB:largeArchive?legacy.LARGE_ARCHIVE_HOST_BLOB:contentsFit?legacy.CONTENTS_HOST_BLOB:titlePageFit?legacy.TITLE_PAGE_HOST_BLOB:inlineNoteFit?legacy.INLINE_NOTE_HOST_BLOB:fastResume?legacy.FAST_RESUME_HOST_BLOB:poetryRubyFit?legacy.POETRY_RUBY_HOST_BLOB:
+ const savedEditionHost=cacheRecovery?'ccfaf147ad0a633df23bd8c48c867075ddfd7dab':sourceCheckedParagraphs?'8befc824182e292c9e3d95a2861834aabdb3cb9e':sharedFigureLegends?legacy.SHARED_FIGURE_HOST_BLOB:reviewedFlow?legacy.HISTORY_TEXT_HOST_BLOB:reviewedBody?legacy.HISTORY_BODY_HOST_BLOB:figureCaptions?legacy.FIGURE_CAPTION_HOST_BLOB:deferredLayout?legacy.DEFERRED_LAYOUT_HOST_BLOB:chunkedArchive?legacy.CHUNKED_ARCHIVE_HOST_BLOB:largeArchive?legacy.LARGE_ARCHIVE_HOST_BLOB:contentsFit?legacy.CONTENTS_HOST_BLOB:titlePageFit?legacy.TITLE_PAGE_HOST_BLOB:inlineNoteFit?legacy.INLINE_NOTE_HOST_BLOB:fastResume?legacy.FAST_RESUME_HOST_BLOB:poetryRubyFit?legacy.POETRY_RUBY_HOST_BLOB:
   editorialCounterFit?legacy.EDITORIAL_COUNTER_HOST_BLOB:legacy.SAVED_EDITION_HOST_BLOB;
  const sharedPins=captionFit?{...SHARED_SHELF_UI_GIT_BLOBS,
   'reader/library/read.html':savedEditionFit?savedEditionHost:'eab3edc8d7eaf6cbf2d4ebd73bed805aaa903236'}:SHARED_SHELF_UI_GIT_BLOBS;
@@ -526,7 +527,9 @@ function admittedBookshelfNavUI(root,policy){
    novelPaint?'6b1ff38446b9aa4748637d9f69cd52a3806abb10':
    fastResume?'3f8fb3da5047196edde780716ae0381a00c9bf74':poetryRubyFit?'87c1cb57df4c4be1d590be81406aca4f14c45c4e':
    editorialCounterFit?'e84245ac9374ba9987da1a68057e2c8cc4a75494':'e130064400531605a4d4ef8aebeda68d5204aebf'}:SAVED_EDITION_UI_GIT_BLOBS;
- const sortPins=inlineNoteFit?{...WHOLE_BOOK_OCR_UI_GIT_BLOBS,
+ const sortPins=cacheRecovery?{...WHOLE_BOOK_OCR_UI_GIT_BLOBS,
+  'reader/library/index.html':'b9bcbcc60856c8c229b714216e427426362d8de0',
+  'reader/library/sw.js':'6504c1c27890b92543940713ca08b106493b5e37'}:inlineNoteFit?{...WHOLE_BOOK_OCR_UI_GIT_BLOBS,
   'reader/library/sw.js':printLayout?'b14249267b93f030d4df77b3a415e178d5d05a91':markedHeadingSizes?'d306f6b907e9392839332f96534e1cf068bc0bfe':sourceCheckedParagraphs?'65aa24f70e2aab97c46c43a7c415be84b3b892cd':sharedFigureLegends?'fa407f23a6de61573a9f2f8ae5fce0ac331890c4':legendSpacing?'7078da6749058aaed486422d21c77ed3a17d4c92':columnLegendOrder?'ae402809c4d3e948a01f3e52a87405a763da6030':fullwidthLegendGap?'5a5a172f50b1d06e024e2ca691ddb7e86418fcb9':numberedCaption?'abef57e45d1b13786be27353ecfd250d212a8283':verifiedCover?'1a8a0cc65f42ebebdded2fa9a7cc5199a9f6ee79':reviewedFlow?'6ab8a384248d02ddccd217ab7b4593cbd6d3e56e':reviewedBody?'4f46ded9f95960e4bcfd957895dcf3be5107d22f':readableSheets?'93870a93338baaa7fc6a350dbaa31da01c33bf32':sourceOrder?'7fec7ea8170bc47d130093feed73d2e4b3157453':figureCaptions?'b757dfd47dc467209ce0039bb2f782c1df0c9fd6':deferredLayout?'1cb36996e90c05d69ee2f993ce9d1798d17d194e':chunkedArchive?'2ade3c0b3e5630e2f9c14793808d685a4c32e21e':largeArchive?'41580bc0875a38398498178f1122e92e28288dab':contentsFit?'8c2fa2d72cf74a7571c99e799d008e4ebc32f51f':titlePageFit?'45a189a45aa46635b1c5eee45c38ed1052e939ad':'b5f6618e3af90403e248987dc03149e964723333'}:wholeBookOCR?WHOLE_BOOK_OCR_UI_GIT_BLOBS:editShelfFit?BOOKSHELF_EDIT_UI_GIT_BLOBS:savedEditionFit?savedEditionPins:textCoversFit?BOOKSHELF_TEXT_COVER_UI_GIT_BLOBS:captionFit?{...BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS,
   'reader/library/sw.js':'51eb5303c9949fa89baaa1eb27ce0207a18207cb'}:BOOKSHELF_TITLE_ORDER_UI_GIT_BLOBS;
  let sortChanged=0;
@@ -573,7 +576,7 @@ function admittedBookshelfNavUI(root,policy){
   const deviceSave=index.includes('app.js?v=bookshelf-device-save-20261121')&&
     sw.includes('private-bookshelf-shell-v23-device-save-20261121')&&sw.includes('app.js?v=bookshelf-device-save-20261121');
   const coverAssets=editShelfFit?'bookshelf-edit-20261201':savedEditionFit?'bookshelf-saved-edition-20261124':'bookshelf-textcovers-20261123';
-  const appRevision=wholeBookOCR?'bookshelf-whole-book-ocr-20261201':coverAssets;
+  const appRevision=cacheRecovery?'bookshelf-cache-recovery-20261206':wholeBookOCR?'bookshelf-whole-book-ocr-20261201':coverAssets;
   const textCoversEntry=textCoversFit&&
     index.includes('app.js?v='+appRevision)&&
     index.includes('app.css?v='+coverAssets)&&
@@ -601,6 +604,12 @@ function admittedBookshelfNavUI(root,policy){
     if(chunkedArchive)Object.assign(files,{
       'reader/library/storage.js':'5446042a3dd6b2b5f1dc725f333b1797d4e8289dbccd13c9a4f376f9c58f9c90',
       'reader/library/large-book-images.js':'13a94641c87913773d2b2f898b14cbc4a911302c76ab76dfd15ae21634e87e57'
+    });
+    // Exact reviewed lifecycle code; no compatibility baseline is expanded.
+    if(cacheRecovery)Object.assign(files,{
+      'reader/library/storage.js':'11ce3a76b83291d2da0409c3615ebf7fc79f46b67a4f70d9264f39eaa584eb2b',
+      'reader/library/large-book-cache.js':'eafe8e19c2e03c0a9ac67943c4abfaaedf62c31bfa95651a268ebe6f11dcd120',
+      'reader/library/large-book-images.js':'1fb46a15f7b81fcfe214019b1424ef33c1ad8c907bfdb0f9571ed10a5c41178d'
     });
     if(reviewedFlow)files['reader/library/bookmaker-history-text.js']=markedHeadingSizes ? '82f99d951f2e1cac0b72f2ec5f07c6661b5c95c893d03e7a4ddc3030206030e2' : sharedFigureLegends ? '3616994c0acab24e109976c5db4d8c5fc0d4eac4901d88df4858b2644a6f5e4a' : '27f96cb75e7b35565940131f8d2331cdd8571b04150976fdd5c3288755fde71d';
     if(reviewedBody)files['reader/library/bookmaker-history-body.css']=markedHeadingSizes ? '7e2f7ede25f1b563e2e0f1f278ab0f404ef707e5c7f5d9ad9ca046d5468c660a' : sourceCheckedParagraphs ? 'f22463d085928bb8da29e221e65382116af3f58aa0ffa68975d8336f88f97164' : '89521ad4d7d098d106ad0e8a4465b850b04ae2907714859b0e30e2fec4543ee7';
